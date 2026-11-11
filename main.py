@@ -12,21 +12,29 @@ from lib import (
     find_common_tangents,
     construct_hyperplane,
     VoronoiCellEdge,
+    clip_edge_to_box,
+    clip_ray_to_box,
+    clip_line_to_box,
     parse_input_file,
     write_output_file,
     parse_output_file,
     format_output_data,
 )
 
-CANVAS_WIDTH = 600
-CANVAS_HEIGHT = 600
+VIEW_XMIN = -250
+VIEW_YMIN = -50
+VIEW_XMAX = 600
+VIEW_YMAX = 650
+
+CANVAS_WIDTH = VIEW_XMAX - VIEW_XMIN   # 850
+CANVAS_HEIGHT = VIEW_YMAX - VIEW_YMIN  # 700
 
 class VoronoiApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Voronoi Diagram")
-        self.root.geometry("1020x760")
-        self.root.minsize(960, 700)
+        self.root.geometry("1260x800")
+        self.root.minsize(1160, 740)
 
         self.points: List[Point] = []
         self.edges: List[Edge] = []
@@ -62,7 +70,11 @@ class VoronoiApp:
 
         canvas_header = ttk.Frame(left_frame)
         canvas_header.pack(fill=tk.X, pady=(0, 4))
-        self.coord_label = ttk.Label(canvas_header, text="滑鼠座標: (0, 0) | 原點 (0, 0) 位於左上角", font=("Segoe UI", 9, "italic"))
+        self.coord_label = ttk.Label(
+            canvas_header,
+            text=f"滑鼠座標: (0, 0) | 可視範圍 X:[{VIEW_XMIN}, {VIEW_XMAX}], Y:[{VIEW_YMIN}, {VIEW_YMAX}]",
+            font=("Segoe UI", 9, "italic")
+        )
         self.coord_label.pack(side=tk.LEFT)
 
         canvas_border = tk.Frame(left_frame, bg="#333333", bd=1)
@@ -130,8 +142,13 @@ class VoronoiApp:
         self.step_status_label = ttk.Label(step_group, text="步驟：尚未開始 (請點擊「開始演示」)", font=("Segoe UI", 9, "bold"), foreground="#003366")
         self.step_status_label.pack(anchor=tk.W, pady=(4, 2))
 
-        self.step_prompt_text = tk.Text(step_group, height=6, wrap=tk.WORD, font=("Segoe UI", 9), bg="#F8F9FA", relief=tk.SOLID, bd=1)
-        self.step_prompt_text.pack(fill=tk.X, pady=(2, 0))
+        prompt_frame = ttk.Frame(step_group)
+        prompt_frame.pack(fill=tk.BOTH, expand=True, pady=(2, 0))
+        self.step_prompt_text = tk.Text(prompt_frame, height=9, wrap=tk.WORD, font=("Segoe UI", 9), bg="#F8F9FA", relief=tk.SOLID, bd=1)
+        step_scroll = ttk.Scrollbar(prompt_frame, orient=tk.VERTICAL, command=self.step_prompt_text.yview)
+        self.step_prompt_text.config(yscrollcommand=step_scroll.set)
+        self.step_prompt_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        step_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.step_prompt_text.insert(tk.END, "請點擊「開始演示」按鈕，將以不同顏色逐步展示分治法 (Divide & Conquer) 的分割、子圖求解、公切線尋找、超平面構建與最終合併流程。")
         self.step_prompt_text.config(state=tk.DISABLED)
 
@@ -151,20 +168,32 @@ class VoronoiApp:
 
         ttk.Button(file_group, text="匯出輸出文字檔", command=self.save_output_file).pack(fill=tk.X, pady=2)
 
+    def to_canvas(self, x: float, y: float) -> tuple[float, float]:
+        return x - VIEW_XMIN, y - VIEW_YMIN
+
+    def to_world(self, cx: float, cy: float) -> tuple[float, float]:
+        return cx + VIEW_XMIN, cy + VIEW_YMIN
+
+    def _draw_world_line(self, x1: float, y1: float, x2: float, y2: float, **kwargs):
+        cx1, cy1 = self.to_canvas(x1, y1)
+        cx2, cy2 = self.to_canvas(x2, y2)
+        self.canvas.create_line(cx1, cy1, cx2, cy2, **kwargs)
+
     def on_canvas_motion(self, event):
-        self.coord_label.config(text=f"滑鼠座標: ({event.x}, {event.y})")
+        wx, wy = self.to_world(event.x, event.y)
+        self.coord_label.config(text=f"滑鼠座標: ({round(wx)}, {round(wy)}) | 可視範圍 X:[{VIEW_XMIN}, {VIEW_XMAX}], Y:[{VIEW_YMIN}, {VIEW_YMAX}]")
 
     def on_canvas_click(self, event):
-        x, y = float(event.x), float(event.y)
+        x, y = self.to_world(float(event.x), float(event.y))
         new_pt = Point(x, y)
         if any(new_pt == p for p in self.points):
             return
 
         self.points.append(new_pt)
+        self.edges.clear()
         self.hull_points.clear()
         if self.is_step_mode:
             self.reset_step()
-        self.edges = compute_voronoi_divide_conquer(self.points, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)
         self.redraw()
 
     def clear_canvas(self):
@@ -193,11 +222,38 @@ class VoronoiApp:
             return
         if self.is_step_mode:
             self.reset_step()
-        self.edges = compute_voronoi_divide_conquer(self.points, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)
+        self.edges = compute_voronoi_divide_conquer(self.points, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX)
         self.redraw()
 
+    def _build_subcase_tree_text(self, pts: List[Point], active_id: str) -> str:
+        lines = ["【分治法遞迴子問題樹 (Subcase Tree)】"]
+
+        def _rec(sub_pts: List[Point], node_id: str, prefix: str, is_last: bool, role: str):
+            k = len(sub_pts)
+            connector = "└─ " if is_last else "├─ "
+            if node_id == "root":
+                head = "● "
+            else:
+                head = prefix + connector
+
+            pts_str = ", ".join(f"({round(p.x)},{round(p.y)})" for p in sub_pts[:4])
+            if k > 4:
+                pts_str += ", ..."
+            base_tag = " [Base Case]" if k <= 3 else f" ➔ 分割為 Voronoi({k // 2}) + Voronoi({k - k // 2})"
+            active_marker = "  ◀【★ 當前步驟所在子問題】" if node_id == active_id else ""
+            lines.append(f"{head}{role}: Voronoi({k}){base_tag} [{pts_str}]{active_marker}")
+
+            if k > 3:
+                mid = k // 2
+                next_prefix = "" if node_id == "root" else prefix + ("   " if is_last else "│  ")
+                _rec(sub_pts[:mid], node_id + "_L", next_prefix, False, "左子問題")
+                _rec(sub_pts[mid:], node_id + "_R", next_prefix, True, "右子問題")
+
+        _rec(pts, "root", "", True, "總問題")
+        return "\n".join(lines)
+
     def prepare_steps(self):
-        """構建分治法逐步演示所需的各步驟資料與說明文字"""
+        """構建分治法逐步演示所需的各遞迴子問題 (Voronoi(N), Voronoi(N/2)...) 步驟資料與說明文字"""
         unique_pts = []
         for p in self.points:
             if not any(p == u for u in unique_pts):
@@ -207,110 +263,305 @@ class VoronoiApp:
         if n < 2:
             return None
 
-        # 依 X 座標排序並切分為左右兩半
         sorted_pts = sorted(unique_pts, key=lambda p: (p.x, p.y))
-        mid = n // 2
-        sl = sorted_pts[:mid]
-        sr = sorted_pts[mid:]
-        split_x = (sorted_pts[mid - 1].x + sorted_pts[mid].x) / 2.0
+        BMIN, BMAX = -50000.0, 50000.0
+        raw_steps = []
 
-        # 分別求解左子圖與右子圖
-        left_edges = compute_voronoi_divide_conquer(sl, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)
-        right_edges = compute_voronoi_divide_conquer(sr, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)
+        # 初始步驟：展示所有點與完整遞迴子問題樹
+        init_tree = self._build_subcase_tree_text(sorted_pts, "init")
+        raw_steps.append({
+            "subcase_tag": f"Voronoi({n})",
+            "short_title": f"初始點群 Voronoi({n})",
+            "prompt": (
+                f"【初始狀態：總問題 Voronoi({n})】共 {n} 個點。\n"
+                f"點擊「下一步 ▶」將依序展開分治法各子問題 (Subcases) 的遞迴求解與合併流程。\n\n"
+                f"{init_tree}"
+            ),
+            "type": "initial",
+            "pts": sorted_pts,
+            "all_pts": sorted_pts
+        })
 
-        # 構建凸包並求上、下公切線
-        hull_l = compute_convex_hull(sl)
-        hull_r = compute_convex_hull(sr)
-        upper_tan, lower_tan = find_common_tangents(hull_l, hull_r)
+        def _build_dc(sub_pts: List[Point], node_id: str, role_name: str) -> List[Edge]:
+            k = len(sub_pts)
+            subcase_str = f"Voronoi({k})"
+            tree_txt = self._build_subcase_tree_text(sorted_pts, node_id)
 
-        # 轉換為帶生成點資訊的 Cell Edge
-        cell_edges_l = []
-        for e in left_edges:
-            m = Point((e.x1 + e.x2) / 2.0, (e.y1 + e.y2) / 2.0)
-            sorted_s = sorted(sl, key=lambda s: m.dist(s))
-            s1 = sorted_s[0]
-            s2 = sorted_s[1] if len(sorted_s) > 1 else sorted_s[0]
-            cell_edges_l.append(VoronoiCellEdge(Point(e.x1, e.y1), Point(e.x2, e.y2), s1, s2))
+            # Base Case: k <= 3
+            if k <= 3:
+                edges_raw = compute_voronoi_upto_3(sub_pts, BMIN, BMIN, BMAX, BMAX)
+                edges_clipped = [
+                    ce for e in edges_raw
+                    if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+                ]
+                pts_desc = ", ".join(f"({round(p.x)}, {round(p.y)})" for p in sub_pts)
+                raw_steps.append({
+                    "subcase_tag": f"{role_name}: {subcase_str} (Base Case)",
+                    "short_title": f"{role_name} {subcase_str} — Base Case 直接求解",
+                    "prompt": (
+                        f"【子問題求解：{role_name} — {subcase_str} (Base Case, 點數={k})】\n"
+                        f"• 包含點：{pts_desc}\n"
+                        f"• 點數 <= 3，直接以幾何外心/中垂線求得 {subcase_str}，共生成 {len(edges_clipped)} 條 Voronoi 邊。\n\n"
+                        f"{tree_txt}"
+                    ),
+                    "type": "base_case",
+                    "sub_pts": sub_pts,
+                    "all_pts": sorted_pts,
+                    "edges": edges_clipped,
+                    "role_name": role_name,
+                    "subcase_str": subcase_str,
+                    "is_left": node_id.endswith("_L")
+                })
+                return edges_raw
 
-        cell_edges_r = []
-        for e in right_edges:
-            m = Point((e.x1 + e.x2) / 2.0, (e.y1 + e.y2) / 2.0)
-            sorted_s = sorted(sr, key=lambda s: m.dist(s))
-            s1 = sorted_s[0]
-            s2 = sorted_s[1] if len(sorted_s) > 1 else sorted_s[0]
-            cell_edges_r.append(VoronoiCellEdge(Point(e.x1, e.y1), Point(e.x2, e.y2), s1, s2))
+            # Recursive Case: k > 3
+            mid = k // 2
+            sl = sub_pts[:mid]
+            sr = sub_pts[mid:]
+            kl, kr = len(sl), len(sr)
+            split_x = (sub_pts[mid - 1].x + sub_pts[mid].x) / 2.0
 
-        # 構建超平面
-        hp_edges, kept_l, kept_r = construct_hyperplane(
-            sl, sr, cell_edges_l, cell_edges_r, hull_l, hull_r, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT
-        )
-
-        final_edges = [e for e in hp_edges] + [ce.to_edge() for ce in kept_l] + [ce.to_edge() for ce in kept_r]
-        final_edges.sort()
-
-        steps = [
-            {
-                "step_no": 0,
-                "title": "步驟 0 / 5：初始點群 (Initial Points)",
-                "prompt": f"【初始狀態】共 {n} 個點。\n目前尚未進行分割。點擊「下一步 ▶」將開始分治法 (Divide and Conquer) 的執行步驟。",
-                "type": "initial",
-                "pts": sorted_pts
-            },
-            {
-                "step_no": 1,
-                "title": "步驟 1 / 5：點群分割 (Divide)",
-                "prompt": f"【步驟 1：Divide】\n將所有點依 X 座標排序，由中位數垂直切開：\n• 左半群 SL：{len(sl)} 個點 (深藍色點)\n• 右半群 SR：{len(sr)} 個點 (深紫色點)\n灰色垂直虛線為 X = {round(split_x, 1)} 的分割線。",
+            # Step A: Divide Voronoi(k) -> Voronoi(kl) + Voronoi(kr)
+            sl_desc = ", ".join(f"({round(p.x)},{round(p.y)})" for p in sl)
+            sr_desc = ", ".join(f"({round(p.x)},{round(p.y)})" for p in sr)
+            raw_steps.append({
+                "subcase_tag": f"{subcase_str} ➔ Voronoi({kl}) + Voronoi({kr})",
+                "short_title": f"{role_name} {subcase_str}：分割為 Voronoi({kl}) 與 Voronoi({kr})",
+                "prompt": (
+                    f"【步驟 Divide：{role_name} {subcase_str} ➔ 分割為左 Voronoi({kl}) 與右 Voronoi({kr})】\n"
+                    f"將 {subcase_str} 的 {k} 個點依 X 座標排序，由 X = {round(split_x, 1)} 切開：\n"
+                    f"• 左子問題 Voronoi({kl}) ({kl} 點)：{sl_desc}\n"
+                    f"• 右子問題 Voronoi({kr}) ({kr} 點)：{sr_desc}\n\n"
+                    f"{tree_txt}"
+                ),
                 "type": "divide",
                 "sl": sl,
                 "sr": sr,
-                "split_x": split_x
-            },
-            {
-                "step_no": 2,
-                "title": "步驟 2 / 5：各自求解 (Conquer)",
-                "prompt": f"【步驟 2：Conquer】\n遞迴求解左右兩邊各自的 Voronoi 圖：\n• 亮藍色邊：左子圖 VD(SL) (共 {len(left_edges)} 條邊)\n• 亮紫色邊：右子圖 VD(SR) (共 {len(right_edges)} 條邊)\n此時左右邊界互不相干，彼此可能有穿插重疊。",
+                "all_pts": sorted_pts,
+                "split_x": split_x,
+                "subcase_str": subcase_str,
+                "kl": kl,
+                "kr": kr
+            })
+
+            # Step B: 遞迴求解左子問題 Voronoi(kl) 與右子問題 Voronoi(kr)
+            left_edges_raw = _build_dc(sl, node_id + "_L", f"左子問題")
+            right_edges_raw = _build_dc(sr, node_id + "_R", f"右子問題")
+
+            left_edges = [
+                ce for e in left_edges_raw
+                if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+            ]
+            right_edges = [
+                ce for e in right_edges_raw
+                if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+            ]
+
+            # Step C: Conquer 疊加展示 Voronoi(kl) 與 Voronoi(kr)
+            raw_steps.append({
+                "subcase_tag": f"{subcase_str} [Conquer: Voronoi({kl}) + Voronoi({kr})]",
+                "short_title": f"{role_name} {subcase_str}：已完成左右子圖 Voronoi({kl}) 與 Voronoi({kr})",
+                "prompt": (
+                    f"【步驟 Conquer：{role_name} {subcase_str} 準備合併 Voronoi({kl}) 與 Voronoi({kr})】\n"
+                    f"左右兩個子問題已各自求解完畢：\n"
+                    f"• 亮藍色邊：左子圖 Voronoi({kl}) (共 {len(left_edges)} 條邊)\n"
+                    f"• 亮紫色邊：右子圖 Voronoi({kr}) (共 {len(right_edges)} 條邊)\n"
+                    f"接下來將尋找公切線與超平面 HP，將 Voronoi({kl}) 與 Voronoi({kr}) 合併為 {subcase_str}。\n\n"
+                    f"{tree_txt}"
+                ),
                 "type": "conquer",
                 "sl": sl,
                 "sr": sr,
+                "all_pts": sorted_pts,
                 "left_edges": left_edges,
-                "right_edges": right_edges
-            },
-            {
-                "step_no": 3,
-                "title": "步驟 3 / 5：凸包與公切線 (Common Tangents)",
-                "prompt": f"【步驟 3：尋找公切線】\n構建左右凸包，並找出縫合兩邊所需的兩條外公切線：\n• 上公切線 PaPb (橘色粗虛線)：({round(upper_tan[0].x)}, {round(upper_tan[0].y)}) -> ({round(upper_tan[1].x)}, {round(upper_tan[1].y)})\n• 下公切線 PcPd (橘色粗虛線)：({round(lower_tan[0].x)}, {round(lower_tan[0].y)}) -> ({round(lower_tan[1].x)}, {round(lower_tan[1].y)})\n此兩條切線決定了超平面的由上至下追蹤起點與終點！",
+                "right_edges": right_edges,
+                "subcase_str": subcase_str,
+                "kl": kl,
+                "kr": kr
+            })
+
+            # Step D: 凸包與外公切線
+            hull_l = compute_convex_hull(sl)
+            hull_r = compute_convex_hull(sr)
+            upper_tan, lower_tan = find_common_tangents(hull_l, hull_r)
+
+            raw_steps.append({
+                "subcase_tag": f"{subcase_str} [Tangents: Voronoi({kl}) & Voronoi({kr})]",
+                "short_title": f"{role_name} {subcase_str}：尋找 Voronoi({kl}) 與 Voronoi({kr}) 外公切線",
+                "prompt": (
+                    f"【步驟 Tangents：{role_name} {subcase_str} (連接 Voronoi({kl}) 與 Voronoi({kr}))】\n"
+                    f"構建 Voronoi({kl}) 與 Voronoi({kr}) 的凸包，找出上、下外公切線：\n"
+                    f"• 上公切線 PaPb：({round(upper_tan[0].x)}, {round(upper_tan[0].y)}) -> ({round(upper_tan[1].x)}, {round(upper_tan[1].y)})\n"
+                    f"• 下公切線 PcPd：({round(lower_tan[0].x)}, {round(lower_tan[0].y)}) -> ({round(lower_tan[1].x)}, {round(lower_tan[1].y)})\n\n"
+                    f"{tree_txt}"
+                ),
                 "type": "tangents",
                 "sl": sl,
                 "sr": sr,
+                "all_pts": sorted_pts,
                 "hull_l": hull_l,
                 "hull_r": hull_r,
                 "upper_tan": upper_tan,
                 "lower_tan": lower_tan,
                 "left_edges": left_edges,
-                "right_edges": right_edges
-            },
-            {
-                "step_no": 4,
-                "title": "步驟 4 / 5：構建分界超平面 (Hyperplane HP)",
-                "prompt": f"【步驟 4：構建分界超平面 HP】\n從上公切線 PaPb 的中垂射線出發，由上向下追蹤，沿途碰撞左右 Voronoi 邊並轉折，直到下公切線 PcPd：\n• 紅色粗實線：分界折線 HP (共 {len(hp_edges)} 條邊)\n此折線將平面完美一分為二：左側歸 SL，右側歸 SR！",
+                "right_edges": right_edges,
+                "subcase_str": subcase_str,
+                "kl": kl,
+                "kr": kr
+            })
+
+            # Step E: 構建分界超平面 HP
+            cell_edges_l = []
+            for e in left_edges_raw:
+                m = Point((e.x1 + e.x2) / 2.0, (e.y1 + e.y2) / 2.0)
+                sorted_s = sorted(sl, key=lambda s: m.dist(s))
+                s1 = sorted_s[0]
+                s2 = sorted_s[1] if len(sorted_s) > 1 else sorted_s[0]
+                cell_edges_l.append(VoronoiCellEdge(Point(e.x1, e.y1), Point(e.x2, e.y2), s1, s2))
+
+            cell_edges_r = []
+            for e in right_edges_raw:
+                m = Point((e.x1 + e.x2) / 2.0, (e.y1 + e.y2) / 2.0)
+                sorted_s = sorted(sr, key=lambda s: m.dist(s))
+                s1 = sorted_s[0]
+                s2 = sorted_s[1] if len(sorted_s) > 1 else sorted_s[0]
+                cell_edges_r.append(VoronoiCellEdge(Point(e.x1, e.y1), Point(e.x2, e.y2), s1, s2))
+
+            hp_edges_raw, kept_l_raw, kept_r_raw, hp_history = construct_hyperplane(
+                sl, sr, cell_edges_l, cell_edges_r, hull_l, hull_r, BMIN, BMIN, BMAX, BMAX, return_history=True
+            )
+
+            hp_edges = [
+                ce for e in hp_edges_raw
+                if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+            ]
+            kept_l = [
+                ce for e in [x.to_edge() for x in kept_l_raw]
+                if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+            ]
+            kept_r = [
+                ce for e in [x.to_edge() for x in kept_r_raw]
+                if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
+            ]
+
+            merged_raw = list(hp_edges_raw) + [x.to_edge() for x in kept_l_raw] + [x.to_edge() for x in kept_r_raw]
+            final_edges = list(hp_edges) + list(kept_l) + list(kept_r)
+            final_edges.sort()
+
+            hp_log_lines = []
+            hp_log_lines.append(f"【步驟 Hyperplane：{subcase_str} 合併 Voronoi({kl}) 與 Voronoi({kr}) 追蹤日誌】")
+            hp_log_lines.append("=" * 46)
+            hp_log_lines.append(f"● 上外公切線 PaPb: Pa({round(upper_tan[0].x)}, {round(upper_tan[0].y)}) -> Pb({round(upper_tan[1].x)}, {round(upper_tan[1].y)})")
+            hp_log_lines.append(f"● 下外公切線 PcPd: Pc({round(lower_tan[0].x)}, {round(lower_tan[0].y)}) -> Pd({round(lower_tan[1].x)}, {round(lower_tan[1].y)})")
+            hp_log_lines.append("-" * 46)
+
+            turn_idx = 0
+            collision_points = []
+            for event in hp_history:
+                etype = event.get("type")
+                if etype == "start":
+                    rx, ry = event["dir"]
+                    init_mx = (upper_tan[0].x + upper_tan[1].x) / 2.0
+                    init_my = (upper_tan[0].y + upper_tan[1].y) / 2.0
+                    cbox = clip_line_to_box(init_mx, init_my, rx, ry, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX)
+                    entry_x, entry_y = (cbox[0][0], cbox[0][1]) if cbox else (event["entry_pt"].x, event["entry_pt"].y)
+                    hp_log_lines.append(f"▶ [起點] 從畫布邊界 ({round(entry_x, 1)}, {round(entry_y, 1)}) 出發：")
+                    hp_log_lines.append(f"   沿 PaPb 垂直平分線射入，方向向量 ({rx:.2f}, {ry:.2f})")
+                elif etype == "hit":
+                    turn_idx += 1
+                    hit_pt = event["hit_pt"]
+                    side_label = f"左子圖 Voronoi({kl})" if event["side"] == "LEFT" else f"右子圖 Voronoi({kr})"
+                    edge_sites = event["edge_sites"]
+                    s1_desc = f"({round(edge_sites[0].x)}, {round(edge_sites[0].y)})"
+                    s2_desc = f"({round(edge_sites[1].x)}, {round(edge_sites[1].y)})"
+                    old_desc = f"({round(event['old_site'].x)}, {round(event['old_site'].y)})"
+                    new_desc = f"({round(event['new_site'].x)}, {round(event['new_site'].y)})"
+                    next_p1, next_p2 = event["next_pair"]
+                    pair_desc = f"({round(next_p1.x)}, {round(next_p1.y)}) 與 ({round(next_p2.x)}, {round(next_p2.y)})"
+
+                    is_bs_l1_l2 = False
+                    if len(sl) == 2 and any(edge_sites[0] == s for s in sl) and any(edge_sites[1] == s for s in sl):
+                        is_bs_l1_l2 = True
+
+                    collision_points.append((turn_idx, hit_pt, event["side"], is_bs_l1_l2))
+                    bs_tag = " 【★ 碰撞 L1 與 L2 的中垂平分線！】" if is_bs_l1_l2 else ""
+                    outside_note = " (位於 X < 0 左側擴展可視區)" if hit_pt.x < 0 else ""
+
+                    hp_log_lines.append(f"⚡ [轉折 {turn_idx}] 碰撞到 {side_label} 的 Voronoi 邊{bs_tag}：")
+                    hp_log_lines.append(f"   • 碰撞外心點：({round(hit_pt.x, 1)}, {round(hit_pt.y, 1)}){outside_note}")
+                    hp_log_lines.append(f"   • 被切之邊：介於點 {s1_desc} 與 {s2_desc} 之間{' (L1-L2 中垂線)' if is_bs_l1_l2 else ''}")
+                    hp_log_lines.append(f"   • 支撐點更新：從 {old_desc} 切換為 {new_desc}")
+                    hp_log_lines.append(f"   • 新追蹤支撐點對：{pair_desc}")
+                elif etype == "transition":
+                    from_p1, from_p2 = event["from_pair"]
+                    to_p1, to_p2 = event["to_pair"]
+                    hp_log_lines.append(f"↷ [轉折] 未遇邊界直接切換至下切線：")
+                    hp_log_lines.append(f"   • 點對由 ({round(from_p1.x)},{round(from_p1.y)})-({round(from_p2.x)},{round(from_p2.y)}) 切換為 ({round(to_p1.x)},{round(to_p1.y)})-({round(to_p2.x)},{round(to_p2.y)})")
+                elif etype == "end":
+                    orig = event["ray_origin"]
+                    rx, ry = event["dir"]
+                    cray = clip_ray_to_box(orig.x, orig.y, rx, ry, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX)
+                    exit_x, exit_y = (cray[1][0], cray[1][1]) if cray else (event["exit_pt"].x, event["exit_pt"].y)
+                    hp_log_lines.append(f"■ [終點] 到達下公切線 PcPd，射出至邊界：")
+                    hp_log_lines.append(f"   • 射線起點：({round(orig.x, 1)}, {round(orig.y, 1)})")
+                    hp_log_lines.append(f"   • 沿 PcPd 垂直平分線前進，方向向量 ({rx:.2f}, {ry:.2f})")
+                    hp_log_lines.append(f"   • 畫布邊界出口座標：({round(exit_x, 1)}, {round(exit_y, 1)})")
+
+            hp_log_lines.append("=" * 46)
+            hp_log_lines.append(f"【總結】{subcase_str} 的 HP 折線共 {len(hp_edges)} 條邊，經歷 {turn_idx} 次碰撞轉折。")
+            hp_log_lines.append("")
+            hp_log_lines.append(tree_txt)
+            hp_prompt = "\n".join(hp_log_lines)
+
+            raw_steps.append({
+                "subcase_tag": f"{subcase_str} [HP: Voronoi({kl}) + Voronoi({kr})]",
+                "short_title": f"{role_name} {subcase_str}：構建分界超平面 HP",
+                "prompt": hp_prompt,
                 "type": "hyperplane",
                 "sl": sl,
                 "sr": sr,
+                "all_pts": sorted_pts,
                 "hp_edges": hp_edges,
                 "left_edges": left_edges,
-                "right_edges": right_edges
-            },
-            {
-                "step_no": 5,
-                "title": "步驟 5 / 5：裁切與最終合併 (Final Merge)",
-                "prompt": f"【步驟 5：裁切與最終合併】\n• 刪除 VD(SL) 中越過 HP 跑到右側的多餘邊 ({len(left_edges) - len(kept_l)} 條)\n• 刪除 VD(SR) 中越過 HP 跑到左側的多餘邊 ({len(right_edges) - len(kept_r)} 條)\n• 保留的兩側邊與紅色 HP 縫合，生成最終 Voronoi 圖 (共 {len(final_edges)} 條邊)！",
+                "right_edges": right_edges,
+                "collision_points": collision_points,
+                "hp_history": hp_history,
+                "subcase_str": subcase_str,
+                "kl": kl,
+                "kr": kr
+            })
+
+            # Step F: Merge 完成 Voronoi(k)
+            raw_steps.append({
+                "subcase_tag": f"{subcase_str} [Merged: Voronoi({kl}) + Voronoi({kr})]",
+                "short_title": f"{role_name} {subcase_str}：完成裁切與合併 ({len(final_edges)} 邊)",
+                "prompt": (
+                    f"【步驟 Merge：{role_name} {subcase_str} 合併完成 (Voronoi({kl}) + Voronoi({kr}) ➔ {subcase_str})】\n"
+                    f"• 刪除左子圖 Voronoi({kl}) 越過 HP 跑到右側的多餘邊 ({len(left_edges) - len(kept_l)} 條)\n"
+                    f"• 刪除右子圖 Voronoi({kr}) 越過 HP 跑到左側的多餘邊 ({len(right_edges) - len(kept_r)} 條)\n"
+                    f"• 保留邊與紅色 HP 縫合，完成 {subcase_str} (共 {len(final_edges)} 條邊)！\n\n"
+                    f"{tree_txt}"
+                ),
                 "type": "final",
-                "points": sorted_pts,
+                "points": sub_pts,
+                "all_pts": sorted_pts,
                 "final_edges": final_edges,
-                "hp_edges": hp_edges
-            }
-        ]
-        return steps
+                "hp_edges": hp_edges,
+                "subcase_str": subcase_str,
+                "kl": kl,
+                "kr": kr
+            })
+
+            return merged_raw
+
+        _build_dc(sorted_pts, "root", "總問題")
+
+        total_steps = len(raw_steps) - 1
+        for idx, st in enumerate(raw_steps):
+            st["step_no"] = idx
+            st["title"] = f"步驟 {idx} / {total_steps}：{st['short_title']}"
+
+        return raw_steps
 
     def start_step_by_step(self):
         if len(self.points) < 2:
@@ -373,15 +624,31 @@ class VoronoiApp:
 
     def _draw_site(self, p: Point, label: str, fill="#FF3333", outline="#880000"):
         r = 4.5
+        cx, cy = self.to_canvas(p.x, p.y)
         self.canvas.create_oval(
-            p.x - r, p.y - r, p.x + r, p.y + r,
+            cx - r, cy - r, cx + r, cy + r,
             fill=fill, outline=outline, width=1.5, tags="site_point"
         )
         self.canvas.create_text(
-            p.x + 8, p.y - 8,
+            cx + 8, cy - 8,
             text=f"{label}({round(p.x)},{round(p.y)})",
             anchor=tk.W, fill="#222222", font=("Segoe UI", 8, "bold")
         )
+
+    def _draw_inactive_sites(self, all_pts: List[Point], active_pts: List[Point]):
+        for p in all_pts:
+            if not any(p == ap for ap in active_pts):
+                r = 3.5
+                cx, cy = self.to_canvas(p.x, p.y)
+                self.canvas.create_oval(
+                    cx - r, cy - r, cx + r, cy + r,
+                    fill="#D8D8D8", outline="#AAAAAA", width=1.0, tags="inactive_point"
+                )
+                self.canvas.create_text(
+                    cx + 7, cy - 7,
+                    text=f"({round(p.x)},{round(p.y)})",
+                    anchor=tk.W, fill="#AAAAAA", font=("Segoe UI", 7)
+                )
 
     def _draw_current_step(self):
         if not self.step_list or self.current_step_idx >= len(self.step_list):
@@ -389,98 +656,162 @@ class VoronoiApp:
 
         step = self.step_list[self.current_step_idx]
         stype = step["type"]
+        subcase_tag = step.get("subcase_tag", "")
 
         if stype == "initial":
             for i, p in enumerate(step["pts"]):
                 self._draw_site(p, f"P{i+1}", fill="#444444", outline="#111111")
-            self.canvas.create_text(20, 25, text=f"初始點群：共 {len(step['pts'])} 個點", fill="#333333", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】初始點群：共 {len(step['pts'])} 個點", fill="#333333", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+
+        elif stype == "base_case":
+            sub_pts = step["sub_pts"]
+            self._draw_inactive_sites(step.get("all_pts", []), sub_pts)
+            is_left = step.get("is_left", True)
+            edge_col = "#007BFF" if is_left else "#9B51E0"
+            pt_fill = "#0055D4" if is_left else "#8E44AD"
+            pt_out = "#002B66" if is_left else "#4A154B"
+            prefix = "L" if is_left else "R"
+
+            for e in step["edges"]:
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill=edge_col, width=2.2)
+            for i, p in enumerate(sub_pts):
+                self._draw_site(p, f"{prefix}{i+1}", fill=pt_fill, outline=pt_out)
+
+            self.canvas.create_text(
+                20, 22,
+                text=f"【{subcase_tag}】生成 {len(step['edges'])} 條 Voronoi 邊",
+                fill=pt_fill, anchor=tk.W, font=("Segoe UI", 10, "bold")
+            )
 
         elif stype == "divide":
+            active_pts = step["sl"] + step["sr"]
+            self._draw_inactive_sites(step.get("all_pts", []), active_pts)
+
             sx = step["split_x"]
-            self.canvas.create_line(sx, 0, sx, CANVAS_HEIGHT, fill="#666666", width=2, dash=(6, 4), tags="split_line")
-            self.canvas.create_text(sx + 6, 25, text=f"分割線 X={round(sx, 1)}", fill="#333333", anchor=tk.W, font=("Segoe UI", 9, "bold"))
+            csx, _ = self.to_canvas(sx, 0)
+            self.canvas.create_line(csx, 0, csx, CANVAS_HEIGHT, fill="#666666", width=2, dash=(6, 4), tags="split_line")
+            self.canvas.create_text(csx + 6, 44, text=f"分割線 X={round(sx, 1)}", fill="#333333", anchor=tk.W, font=("Segoe UI", 9, "bold"))
 
             for i, p in enumerate(step["sl"]):
                 self._draw_site(p, f"L{i+1}", fill="#0055D4", outline="#002B66")
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 25, text=f"● SL 左半群 ({len(step['sl'])} 點)", fill="#0055D4", anchor=tk.W, font=("Segoe UI", 9, "bold"))
-            self.canvas.create_text(CANVAS_WIDTH - 140, 25, text=f"● SR 右半群 ({len(step['sr'])} 點)", fill="#8E44AD", anchor=tk.W, font=("Segoe UI", 9, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】● 左 Voronoi({len(step['sl'])}) | ● 右 Voronoi({len(step['sr'])})", fill="#003366", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "conquer":
+            active_pts = step["sl"] + step["sr"]
+            self._draw_inactive_sites(step.get("all_pts", []), active_pts)
+
             for e in step["left_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#007BFF", width=2)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#007BFF", width=2)
             for e in step["right_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#9B51E0", width=2)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#9B51E0", width=2)
 
             for i, p in enumerate(step["sl"]):
                 self._draw_site(p, f"L{i+1}", fill="#0055D4", outline="#002B66")
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 25, text=f"― VD(SL) 左子圖 ({len(step['left_edges'])} 邊)", fill="#007BFF", anchor=tk.W, font=("Segoe UI", 9, "bold"))
-            self.canvas.create_text(CANVAS_WIDTH - 150, 25, text=f"― VD(SR) 右子圖 ({len(step['right_edges'])} 邊)", fill="#9B51E0", anchor=tk.W, font=("Segoe UI", 9, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】左 Voronoi({len(step['sl'])}) ({len(step['left_edges'])} 邊) + 右 Voronoi({len(step['sr'])}) ({len(step['right_edges'])} 邊)", fill="#003366", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "tangents":
+            active_pts = step["sl"] + step["sr"]
+            self._draw_inactive_sites(step.get("all_pts", []), active_pts)
+
             for e in step["left_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#D0E2FF", width=1.5)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#D0E2FF", width=1.5)
             for e in step["right_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#EBD8FD", width=1.5)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#EBD8FD", width=1.5)
 
             hl = step["hull_l"]
             if len(hl) >= 2:
                 for i in range(len(hl)):
                     p1, p2 = hl[i], hl[(i + 1) % len(hl)]
-                    self.canvas.create_line(p1.x, p1.y, p2.x, p2.y, fill="#17A2B8", width=1.5, dash=(4, 2))
+                    self._draw_world_line(p1.x, p1.y, p2.x, p2.y, fill="#17A2B8", width=1.5, dash=(4, 2))
 
             hr = step["hull_r"]
             if len(hr) >= 2:
                 for i in range(len(hr)):
                     p1, p2 = hr[i], hr[(i + 1) % len(hr)]
-                    self.canvas.create_line(p1.x, p1.y, p2.x, p2.y, fill="#E83E8C", width=1.5, dash=(4, 2))
+                    self._draw_world_line(p1.x, p1.y, p2.x, p2.y, fill="#E83E8C", width=1.5, dash=(4, 2))
 
             ut = step["upper_tan"]
-            self.canvas.create_line(ut[0].x, ut[0].y, ut[1].x, ut[1].y, fill="#FF8C00", width=3, dash=(6, 3))
-            self.canvas.create_text((ut[0].x + ut[1].x) / 2, (ut[0].y + ut[1].y) / 2 - 12, text="上公切線 PaPb", fill="#D35400", font=("Segoe UI", 9, "bold"))
+            self._draw_world_line(ut[0].x, ut[0].y, ut[1].x, ut[1].y, fill="#FF8C00", width=3, dash=(6, 3))
+            ut_mx, ut_my = self.to_canvas((ut[0].x + ut[1].x) / 2, (ut[0].y + ut[1].y) / 2)
+            self.canvas.create_text(ut_mx, ut_my - 12, text="上公切線 PaPb", fill="#D35400", font=("Segoe UI", 9, "bold"))
 
             lt = step["lower_tan"]
-            self.canvas.create_line(lt[0].x, lt[0].y, lt[1].x, lt[1].y, fill="#FF8C00", width=3, dash=(6, 3))
-            self.canvas.create_text((lt[0].x + lt[1].x) / 2, (lt[0].y + lt[1].y) / 2 + 12, text="下公切線 PcPd", fill="#D35400", font=("Segoe UI", 9, "bold"))
+            self._draw_world_line(lt[0].x, lt[0].y, lt[1].x, lt[1].y, fill="#FF8C00", width=3, dash=(6, 3))
+            lt_mx, lt_my = self.to_canvas((lt[0].x + lt[1].x) / 2, (lt[0].y + lt[1].y) / 2)
+            self.canvas.create_text(lt_mx, lt_my + 12, text="下公切線 PcPd", fill="#D35400", font=("Segoe UI", 9, "bold"))
 
             for i, p in enumerate(step["sl"]):
                 self._draw_site(p, f"L{i+1}", fill="#0055D4", outline="#002B66")
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 25, text="┄ 橘色虛線：上 / 下外公切線", fill="#D35400", anchor=tk.W, font=("Segoe UI", 9, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】┄ 橘色虛線：上 / 下外公切線", fill="#D35400", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "hyperplane":
+            active_pts = step["sl"] + step["sr"]
+            self._draw_inactive_sites(step.get("all_pts", []), active_pts)
+
             for e in step["left_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#D0E2FF", width=1.5)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#D0E2FF", width=1.5)
             for e in step["right_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#EBD8FD", width=1.5)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#EBD8FD", width=1.5)
 
             for e in step["hp_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#E74C3C", width=3.5)
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#E74C3C", width=3.5)
+
+            # 標記 HP 沿途與 Voronoi 邊的所有碰撞轉折點 (V1, V2...)
+            for item in step.get("collision_points", []):
+                turn_no, pt, side = item[0], item[1], item[2]
+                is_bs_l1_l2 = item[3] if len(item) > 3 else False
+                
+                cpx, cpy = self.to_canvas(pt.x, pt.y)
+                dx = max(12.0, min(float(CANVAS_WIDTH - 12), cpx))
+                dy = max(12.0, min(float(CANVAS_HEIGHT - 12), cpy))
+                is_outside = (pt.x < VIEW_XMIN or pt.x > VIEW_XMAX or pt.y < VIEW_YMIN or pt.y > VIEW_YMAX)
+
+                fill_col = "#FF3366" if is_bs_l1_l2 else "#FFD700"
+                outline_col = "#900C3F" if is_bs_l1_l2 else "#C0392B"
+
+                self.canvas.create_oval(
+                    dx - 5.5, dy - 5.5, dx + 5.5, dy + 5.5,
+                    fill=fill_col, outline=outline_col, width=2.0
+                )
+                tag_text = f"V{turn_no}({round(pt.x)},{round(pt.y)})[撞 L1-L2 中垂線]" if is_bs_l1_l2 else f"V{turn_no}({round(pt.x)},{round(pt.y)})"
+                if is_outside:
+                    tag_text += " [畫布外]"
+
+                self.canvas.create_text(
+                    dx + 8, dy + 8,
+                    text=tag_text,
+                    anchor=tk.NW, fill="#900C3F" if is_bs_l1_l2 else "#B03A2E", font=("Segoe UI", 8, "bold")
+                )
 
             for i, p in enumerate(step["sl"]):
                 self._draw_site(p, f"L{i+1}", fill="#0055D4", outline="#002B66")
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 25, text=f"━ 紅色粗線：分界超平面 HP ({len(step['hp_edges'])} 邊)", fill="#E74C3C", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】━ 分界超平面 HP ({len(step['hp_edges'])} 邊，{len(step.get('collision_points', []))} 次碰撞)", fill="#E74C3C", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "final":
-            for e in step["final_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#0066CC", width=2)
-            for e in step["hp_edges"]:
-                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill="#E74C3C", width=2.5)
+            active_pts = step["points"]
+            self._draw_inactive_sites(step.get("all_pts", []), active_pts)
 
-            for i, p in enumerate(step["points"]):
+            for e in step["final_edges"]:
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#0066CC", width=2)
+            for e in step["hp_edges"]:
+                self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#E74C3C", width=2.5)
+
+            for i, p in enumerate(active_pts):
                 self._draw_site(p, f"P{i+1}", fill="#FF3333", outline="#880000")
 
-            self.canvas.create_text(20, 25, text=f"✓ 合併完成 Voronoi Diagram ({len(step['final_edges'])} 邊)", fill="#0066CC", anchor=tk.W, font=("Segoe UI", 9, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】✓ 合併完成 ({len(step['final_edges'])} 邊)", fill="#0066CC", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
     def redraw(self):
         self.canvas.delete("all")
@@ -491,7 +822,7 @@ class VoronoiApp:
             return
 
         for i, edge in enumerate(self.edges):
-            self.canvas.create_line(
+            self._draw_world_line(
                 edge.x1, edge.y1, edge.x2, edge.y2,
                 fill="#0066CC",
                 width=2,
@@ -503,7 +834,7 @@ class VoronoiApp:
             for i in range(n_h):
                 p1 = self.hull_points[i]
                 p2 = self.hull_points[(i + 1) % n_h]
-                self.canvas.create_line(
+                self._draw_world_line(
                     p1.x, p1.y, p2.x, p2.y,
                     fill="#28A745",
                     width=2,
@@ -512,21 +843,7 @@ class VoronoiApp:
                 )
 
         for i, p in enumerate(self.points):
-            r = 4
-            self.canvas.create_oval(
-                p.x - r, p.y - r, p.x + r, p.y + r,
-                fill="#FF3333",
-                outline="#880000",
-                width=1.5,
-                tags="site_point"
-            )
-            self.canvas.create_text(
-                p.x + 8, p.y - 8,
-                text=f"P{i+1}({round(p.x)},{round(p.y)})",
-                anchor=tk.W,
-                fill="#222222",
-                font=("Segoe UI", 8, "bold")
-            )
+            self._draw_site(p, f"P{i+1}", fill="#FF3333", outline="#880000")
 
         pts_count = len(self.points)
         edge_count = len(self.edges)
@@ -541,16 +858,34 @@ class VoronoiApp:
             self.pts_listbox.insert(tk.END, f" P{i+1}: ({round(p.x)}, {round(p.y)})")
 
     def _draw_grid(self):
-        for x in range(100, CANVAS_WIDTH, 100):
-            self.canvas.create_line(x, 0, x, CANVAS_HEIGHT, fill="#F0F0F0", dash=(2, 4))
-            self.canvas.create_text(x, 10, text=str(x), fill="#AAAAAA", font=("Segoe UI", 7))
+        # 繪製 X 座標網格線 (從 -200 到 600)
+        start_x = (VIEW_XMIN // 100) * 100
+        for wx in range(start_x, VIEW_XMAX + 1, 100):
+            if wx <= VIEW_XMIN or wx >= VIEW_XMAX:
+                continue
+            cx, _ = self.to_canvas(wx, 0)
+            line_col = "#D0D7DE" if wx in (0, 600) else "#F0F0F0"
+            dash_pat = (4, 4) if wx in (0, 600) else (2, 4)
+            self.canvas.create_line(cx, 0, cx, CANVAS_HEIGHT, fill=line_col, dash=dash_pat)
+            self.canvas.create_text(cx, 10, text=str(wx), fill="#888888" if wx == 0 else "#AAAAAA", font=("Segoe UI", 7, "bold" if wx == 0 else "normal"))
 
-        for y in range(100, CANVAS_HEIGHT, 100):
-            self.canvas.create_line(0, y, CANVAS_WIDTH, y, fill="#F0F0F0", dash=(2, 4))
-            self.canvas.create_text(15, y, text=str(y), fill="#AAAAAA", font=("Segoe UI", 7))
+        # 繪製 Y 座標網格線 (從 0 到 600)
+        start_y = (VIEW_YMIN // 100) * 100
+        for wy in range(start_y, VIEW_YMAX + 1, 100):
+            if wy <= VIEW_YMIN or wy >= VIEW_YMAX:
+                continue
+            _, cy = self.to_canvas(0, wy)
+            line_col = "#D0D7DE" if wy in (0, 600) else "#F0F0F0"
+            dash_pat = (4, 4) if wy in (0, 600) else (2, 4)
+            self.canvas.create_line(0, cy, CANVAS_WIDTH, cy, fill=line_col, dash=dash_pat)
+            self.canvas.create_text(18, cy, text=str(wy), fill="#888888" if wy == 0 else "#AAAAAA", font=("Segoe UI", 7, "bold" if wy == 0 else "normal"))
 
-        self.canvas.create_oval(-3, -3, 3, 3, fill="#000000")
-        self.canvas.create_text(25, 20, text="(0,0)", fill="#666666", font=("Segoe UI", 8, "italic"))
+        # 標出標準 [0, 600] x [0, 600] 區域外框與原點 (0, 0)
+        ox, oy = self.to_canvas(0, 0)
+        bx, by = self.to_canvas(600, 600)
+        self.canvas.create_rectangle(ox, oy, bx, by, outline="#CCCCCC", dash=(4, 4), width=1)
+        self.canvas.create_oval(ox - 3, oy - 3, ox + 3, oy + 3, fill="#333333", outline="#333333")
+        self.canvas.create_text(ox + 22, oy + 12, text="(0,0)", fill="#666666", font=("Segoe UI", 8, "italic"))
 
     def load_file(self):
         path = filedialog.askopenfilename(
@@ -601,9 +936,12 @@ class VoronoiApp:
     def _load_current_dataset(self):
         if 0 <= self.current_dataset_idx < len(self.datasets):
             self.points = list(self.datasets[self.current_dataset_idx])
+            self.edges.clear()
             self.hull_points.clear()
-            self.compute_and_draw()
+            if self.is_step_mode:
+                self.reset_step()
             self._update_dataset_nav()
+            self.redraw()
 
     def _update_dataset_nav(self):
         total = len(self.datasets)
