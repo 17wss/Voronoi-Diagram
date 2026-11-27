@@ -13,6 +13,7 @@ from .voronoi import (
     compute_circumcenter,
     compute_bisector_edge,
     compute_voronoi_3_points,
+    clip_edge_to_box,
 )
 from .convex_hull import (
     compute_convex_hull,
@@ -45,6 +46,7 @@ __all__ = [
     "compute_circumcenter",
     "compute_bisector_edge",
     "compute_voronoi_3_points",
+    "clip_edge_to_box",
     "compute_convex_hull",
     "find_common_tangents",
     "merge_convex_hulls",

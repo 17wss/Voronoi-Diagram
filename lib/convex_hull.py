@@ -120,44 +120,38 @@ def find_common_tangents(
             else:
                 break
 
-    upper_tangent = (hull_left[up_l], hull_right[up_r])
+    # In screen coordinates (x right, y down), cross_product(L, R, P) <= 0 for all P
+    # means all points lie above L->R (or to the left of the downward normal), which is the Lower Common Tangent (Pc, Pd).
+    lower_tangent = (hull_left[up_l], hull_right[up_r])
 
-    # --- 2. Find Lower Common Tangent (Pc, Pd) ---
-    # Moving down on Left Hull (CW) is (down_l - 1)
-    # Moving down on Right Hull (CCW) is (down_r + 1)
+    # --- 2. Find Upper Common Tangent (Pa, Pb) in screen coordinates ---
+    # Moving up on Left Hull (CW in Cartesian / CCW on screen) is (down_l - 1)
+    # Moving up on Right Hull (CCW in Cartesian / CW on screen) is (down_r + 1)
     down_l, down_r = idx_l, idx_r
     done = False
     while not done:
         done = True
 
-        # Check if left hull vertex can move down
+        # Check if left hull vertex can move
         while True:
             prev_l = (down_l - 1 + n_l) % n_l
-            # If prev_l is below candidate line Pc -> Pd (cross < 0), advance down_l
             if cross_product(hull_left[down_l], hull_right[down_r], hull_left[prev_l]) < -EPSILON:
                 down_l = prev_l
                 done = False
             else:
                 break
 
-        # Check if right hull vertex can move down
+        # Check if right hull vertex can move
         while True:
             next_r = (down_r + 1) % n_r
-            # If next_r is below candidate line Pc -> Pd (cross < 0), advance down_r
             if cross_product(hull_left[down_l], hull_right[down_r], hull_right[next_r]) < -EPSILON:
                 down_r = next_r
                 done = False
             else:
                 break
 
-    lower_tangent = (hull_left[down_l], hull_right[down_r])
-
-    # 確保在螢幕座標系中 (y 軸向下為正，(0,0) 在左上角)：
-    # upper_tangent 位於上方 (y 較小)，lower_tangent 位於下方 (y 較大)
-    avg_y_upper = (upper_tangent[0].y + upper_tangent[1].y) / 2.0
-    avg_y_lower = (lower_tangent[0].y + lower_tangent[1].y) / 2.0
-    if avg_y_upper > avg_y_lower:
-        upper_tangent, lower_tangent = lower_tangent, upper_tangent
+    # cross_product(Pa, Pb, P) >= 0 for all P means the ray (-dy, dx) points into the hull from (Pa, Pb) toward (Pc, Pd).
+    upper_tangent = (hull_left[down_l], hull_right[down_r])
 
     return upper_tangent, lower_tangent
 

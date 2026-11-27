@@ -277,7 +277,39 @@ base_case = compute_voronoi_upto_3
 
 
 # ---------------------------------------------------------
-# Divide-and-Conquer Voronoi Algorithm (N > 3)
+def clip_edge_to_box(edge: Edge, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
+    """Clips an Edge line segment to the bounding box [xmin, ymin, xmax, ymax] using Liang-Barsky."""
+    dx = edge.x2 - edge.x1
+    dy = edge.y2 - edge.y1
+    p = [-dx, dx, -dy, dy]
+    q = [edge.x1 - xmin, xmax - edge.x1, edge.y1 - ymin, ymax - edge.y1]
+    u1, u2 = 0.0, 1.0
+    for pi, qi in zip(p, q):
+        if abs(pi) < 1e-12:
+            if qi < 0:
+                return None
+        elif pi < 0:
+            r = qi / pi
+            if r > u2:
+                return None
+            if r > u1:
+                u1 = r
+        else:
+            r = qi / pi
+            if r < u1:
+                return None
+            if r < u2:
+                u2 = r
+    if u1 > u2:
+        return None
+    nx1 = edge.x1 + u1 * dx
+    ny1 = edge.y1 + u1 * dy
+    nx2 = edge.x1 + u2 * dx
+    ny2 = edge.y1 + u2 * dy
+    if (nx1 - nx2) ** 2 + (ny1 - ny2) ** 2 < 0.25:
+        return None
+    return Edge(nx1, ny1, nx2, ny2)
+
 # ---------------------------------------------------------
 
 def merge_voronoi_diagrams(
@@ -332,6 +364,25 @@ def merge_voronoi_diagrams(
     return result_edges
 
 
+def _compute_voronoi_dc_recursive(
+    sorted_pts,
+    bmin=-500000.0,
+    bmax=500000.0
+):
+    n = len(sorted_pts)
+    if n <= 3:
+        return base_case(sorted_pts, bmin, bmin, bmax, bmax)
+
+    mid = n // 2
+    sl = sorted_pts[:mid]
+    sr = sorted_pts[mid:]
+
+    left_edges = _compute_voronoi_dc_recursive(sl, bmin, bmax)
+    right_edges = _compute_voronoi_dc_recursive(sr, bmin, bmax)
+
+    return merge_voronoi_diagrams(sl, sr, left_edges, right_edges, bmin, bmin, bmax, bmax)
+
+
 def compute_voronoi_divide_conquer(
     points,
     xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0
@@ -339,8 +390,9 @@ def compute_voronoi_divide_conquer(
     """
     Full Divide-and-Conquer Voronoi Diagram algorithm for any N points!
     - Base case: N <= 3 (calls analytic geometric solver base_case)
-    - Recursive step: splits points at median x, solves VD(S_L) and VD(S_R),
-      and merges via Hyperplane (HP).
+    - Recursive step: splits points at median x, solves VD(S_L) and VD(S_R) in an
+      unbounded/large domain so out-of-bounds circumcenters are preserved during merge,
+      then clips the final diagram to [xmin, ymin, xmax, ymax].
     """
     # Remove duplicates
     unique_pts = []
@@ -355,18 +407,20 @@ def compute_voronoi_divide_conquer(
     # Sort by x ascending, then y ascending
     sorted_pts = sorted(unique_pts, key=lambda p: (p.x, p.y))
 
-    # Split into equal halves S_L and S_R (Slide 4-29 Step 2)
-    mid = n // 2
-    sl = sorted_pts[:mid]
-    sr = sorted_pts[mid:]
+    BMIN, BMAX = -500000.0, 500000.0
+    raw_edges = _compute_voronoi_dc_recursive(sorted_pts, BMIN, BMAX)
 
-    # Recursively solve VD(S_L) and VD(S_R) (Slide 4-30 Step 3)
-    left_edges = compute_voronoi_divide_conquer(sl, xmin, ymin, xmax, ymax)
-    right_edges = compute_voronoi_divide_conquer(sr, xmin, ymin, xmax, ymax)
+    # If the caller itself requested the large BMIN..BMAX box, return raw_edges directly
+    if xmin <= BMIN + 1.0 and ymin <= BMIN + 1.0 and xmax >= BMAX - 1.0 and ymax >= BMAX - 1.0:
+        raw_edges.sort()
+        return raw_edges
 
-    # Merge via Hyperplane (Slide 4-30 Step 4, Slide 4-31 ~ 4-33)
-    merged_edges = merge_voronoi_diagrams(sl, sr, left_edges, right_edges, xmin, ymin, xmax, ymax)
+    clipped_edges = []
+    for e in raw_edges:
+        ce = clip_edge_to_box(e, xmin, ymin, xmax, ymax)
+        if ce is not None:
+            clipped_edges.append(ce)
 
-    merged_edges.sort()
-    return merged_edges
+    clipped_edges.sort()
+    return clipped_edges
 

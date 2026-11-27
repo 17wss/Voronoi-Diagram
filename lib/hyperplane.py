@@ -48,7 +48,11 @@ def get_downward_bisector_ray(
     dx = py.x - px.x
     dy = py.y - px.y
 
-    # Perpendicular direction (-dy, dx)
+    # Perpendicular direction (-dy, dx) keeps px (in S_L) on the right of the directed ray
+    # and py (in S_R) on the left of the directed ray.
+    # Since S_L and S_R are partitioned by lexicographical (x, y) order:
+    #   - If px.x < py.x (dx > 0), ry = dx / norm > 0 (points downward).
+    #   - If px.x == py.x (dx == 0, dy > 0), rx = -dy / norm = -1.0, ry = 0.0 (points leftward).
     rx = -dy
     ry = dx
     norm = math.hypot(rx, ry)
@@ -56,21 +60,9 @@ def get_downward_bisector_ray(
         rx /= norm
         ry /= norm
 
-    # We want the ray to point downward (increasing y in screen coordinates)
     if ry < -EPSILON:
         rx = -rx
         ry = -ry
-    elif abs(ry) <= EPSILON:
-        # Strictly horizontal bisector (px and py have identical x coordinates):
-        # We need the horizontal ray to move across the vertical line separating px and py.
-        if start_pt is not None and abs(start_pt.x - mx) > EPSILON:
-            # If currently to the right of mx, move left; if to the left, move right
-            rx = -1.0 if start_pt.x > mx else 1.0
-        elif target_pt is not None and start_pt is not None and abs(target_pt.x - start_pt.x) > EPSILON:
-            rx = -1.0 if target_pt.x < start_pt.x else 1.0
-        else:
-            if rx < 0:
-                rx = -rx
 
     origin = start_pt if start_pt is not None else Point(mx, my)
     return origin, (rx, ry)
@@ -116,8 +108,9 @@ def construct_hyperplane(
     right_edges: List[VoronoiCellEdge],
     hull_left: List[Point],
     hull_right: List[Point],
-    xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0
-) -> Tuple[List[Edge], List[VoronoiCellEdge], List[VoronoiCellEdge]]:
+    xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0,
+    return_history: bool = False
+) -> Tuple:
     """
     Implements Step 2, 3, 4, 5 of Slides 4-32 & 4-33:
     1. Finds upper common tangent (Pa, Pb) and lower common tangent (Pc, Pd).
@@ -149,6 +142,7 @@ def construct_hyperplane(
     py = pb
 
     hp_edges: List[Edge] = []
+    hp_history: List[Dict] = []
 
     # Find the starting entry point on the bounding box for the upper common tangent bisector
     _, (init_rx, init_ry) = get_downward_bisector_ray(pa, pb, None, target_pt, xmin, ymin, xmax, ymax)
@@ -164,6 +158,14 @@ def construct_hyperplane(
         v_curr = Point(sorted_box[0][0], sorted_box[0][1])  # Top-most entry point
     else:
         v_curr = Point(init_mx, init_my)
+
+    hp_history.append({
+        "type": "start",
+        "pa": pa,
+        "pb": pb,
+        "entry_pt": v_curr,
+        "dir": (init_rx, init_ry)
+    })
 
     # Track all cut points on each Voronoi edge
     edge_cuts: Dict[int, List[Point]] = {}
@@ -183,6 +185,15 @@ def construct_hyperplane(
             if clipped:
                 p_start, p_end = clipped
                 hp_edges.append(Edge(p_start[0], p_start[1], p_end[0], p_end[1]))
+                hp_history.append({
+                    "type": "end",
+                    "step_no": step_count,
+                    "pc": pc,
+                    "pd": pd,
+                    "ray_origin": Point(p_start[0], p_start[1]),
+                    "exit_pt": Point(p_end[0], p_end[1]),
+                    "dir": (rx, ry)
+                })
             break
 
         # Candidate intersections
@@ -205,6 +216,13 @@ def construct_hyperplane(
         # If no intersection found before lower common tangent, transition to lower tangent
         if not hits:
             if px != pc or py != pd:
+                hp_history.append({
+                    "type": "transition",
+                    "step_no": step_count,
+                    "from_pair": (px, py),
+                    "to_pair": (pc, pd),
+                    "at_pt": v_curr
+                })
                 px, py = pc, pd
                 continue
             else:
@@ -212,23 +230,45 @@ def construct_hyperplane(
                 if clipped:
                     p_start, p_end = clipped
                     hp_edges.append(Edge(p_start[0], p_start[1], p_end[0], p_end[1]))
+                    hp_history.append({
+                        "type": "end",
+                        "step_no": step_count,
+                        "pc": pc,
+                        "pd": pd,
+                        "ray_origin": Point(p_start[0], p_start[1]),
+                        "exit_pt": Point(p_end[0], p_end[1]),
+                        "dir": (rx, ry)
+                    })
                 break
 
         # Find the earliest hit (smallest t)
         hits.sort(key=lambda item: item[0])
-        best_t, best_hit_pt, side, edge, other_site = hits[0]
+        best_t = hits[0][0]
+        simultaneous = [h for h in hits if abs(h[0] - best_t) < 1e-4]
+        best_hit_pt = hits[0][1]
 
         # Add segment [ray_origin, best_hit_pt] to HP
         if ray_origin.dist(best_hit_pt) > 0.5:
             hp_edges.append(Edge(ray_origin.x, ray_origin.y, best_hit_pt.x, best_hit_pt.y))
 
-        # Record cut point on the edge without mutating the edge in-place during tracing
-        edge_cuts.setdefault(id(edge), []).append(best_hit_pt)
-
-        if side == 'LEFT':
-            px = other_site
-        else:
-            py = other_site
+        for _, hit_pt, side, edge, other_site in simultaneous:
+            edge_cuts.setdefault(id(edge), []).append(hit_pt)
+            hp_history.append({
+                "type": "hit",
+                "step_no": step_count,
+                "hit_pt": hit_pt,
+                "side": side,
+                "edge": edge,
+                "edge_sites": (edge.site_left, edge.site_right),
+                "old_site": px if side == 'LEFT' else py,
+                "new_site": other_site,
+                "current_pair": (px, py),
+                "next_pair": (other_site if side == 'LEFT' else px, other_site if side == 'RIGHT' else py)
+            })
+            if side == 'LEFT':
+                px = other_site
+            else:
+                py = other_site
 
         v_curr = best_hit_pt
 
@@ -269,5 +309,7 @@ def construct_hyperplane(
                 if dist_r <= dist_l + 1e-4:
                     kept_right.append(VoronoiCellEdge(u, v, edge.site_left, edge.site_right))
 
+    if return_history:
+        return hp_edges, kept_left, kept_right, hp_history
     return hp_edges, kept_left, kept_right
 

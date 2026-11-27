@@ -10,6 +10,7 @@ from lib import (
     compute_voronoi_divide_conquer,
     compute_convex_hull,
     find_common_tangents,
+    merge_convex_hulls,
     construct_hyperplane,
     VoronoiCellEdge,
     clip_edge_to_box,
@@ -38,7 +39,6 @@ class VoronoiApp:
 
         self.points: List[Point] = []
         self.edges: List[Edge] = []
-        self.hull_points: List[Point] = []
         self.circumcenter: Optional[Point] = None
 
         self.datasets: List[List[Point]] = []
@@ -117,7 +117,6 @@ class VoronoiApp:
         btn_row = ttk.Frame(action_group)
         btn_row.pack(fill=tk.X, pady=2)
         ttk.Button(btn_row, text="計算 Voronoi", command=self.compute_and_draw, style="Accent.TButton").pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        ttk.Button(btn_row, text="計算凸包 (Hull)", command=self.compute_and_draw_hull).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         ttk.Button(btn_row, text="清空畫布", command=self.clear_canvas).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
 
         # 逐步分治演示區域 (Divide & Conquer Step-by-Step)
@@ -179,6 +178,21 @@ class VoronoiApp:
         cx2, cy2 = self.to_canvas(x2, y2)
         self.canvas.create_line(cx1, cy1, cx2, cy2, **kwargs)
 
+    def _draw_polygon_hull(self, hull_pts: List[Point], color: str, width: float = 2.0, dash=(5, 3), label: str = None, tags: str = "convex_hull"):
+        if not hull_pts:
+            return
+        n_h = len(hull_pts)
+        if n_h >= 2:
+            for i in range(n_h):
+                p1 = hull_pts[i]
+                p2 = hull_pts[(i + 1) % n_h]
+                self._draw_world_line(p1.x, p1.y, p2.x, p2.y, fill=color, width=width, dash=dash, tags=tags)
+        if label:
+            cx_avg = sum(p.x for p in hull_pts) / n_h
+            cy_min = min(p.y for p in hull_pts)
+            tx, ty = self.to_canvas(cx_avg, cy_min)
+            self.canvas.create_text(tx, max(38, ty - 14), text=label, fill=color, font=("Segoe UI", 8, "bold"), tags=tags)
+
     def on_canvas_motion(self, event):
         wx, wy = self.to_world(event.x, event.y)
         self.coord_label.config(text=f"滑鼠座標: ({round(wx)}, {round(wy)}) | 可視範圍 X:[{VIEW_XMIN}, {VIEW_XMAX}], Y:[{VIEW_YMIN}, {VIEW_YMAX}]")
@@ -191,7 +205,6 @@ class VoronoiApp:
 
         self.points.append(new_pt)
         self.edges.clear()
-        self.hull_points.clear()
         if self.is_step_mode:
             self.reset_step()
         self.redraw()
@@ -199,21 +212,11 @@ class VoronoiApp:
     def clear_canvas(self):
         self.points.clear()
         self.edges.clear()
-        self.hull_points.clear()
         self.circumcenter = None
         self.datasets.clear()
         self.current_dataset_idx = -1
         self.reset_step()
         self._update_dataset_nav()
-        self.redraw()
-
-    def compute_and_draw_hull(self):
-        if not self.points:
-            messagebox.showinfo("提示", "目前畫布上沒有點，請點擊畫布或載入測資。")
-            return
-        if self.is_step_mode:
-            self.reset_step()
-        self.hull_points = compute_convex_hull(self.points)
         self.redraw()
 
     def compute_and_draw(self):
@@ -264,7 +267,7 @@ class VoronoiApp:
             return None
 
         sorted_pts = sorted(unique_pts, key=lambda p: (p.x, p.y))
-        BMIN, BMAX = -50000.0, 50000.0
+        BMIN, BMAX = -500000.0, 500000.0
         raw_steps = []
 
         # 初始步驟：展示所有點與完整遞迴子問題樹
@@ -294,13 +297,16 @@ class VoronoiApp:
                     ce for e in edges_raw
                     if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
                 ]
+                sub_hull = compute_convex_hull(sub_pts)
                 pts_desc = ", ".join(f"({round(p.x)}, {round(p.y)})" for p in sub_pts)
+                hull_desc = " -> ".join(f"({round(p.x)},{round(p.y)})" for p in sub_hull)
                 raw_steps.append({
                     "subcase_tag": f"{role_name}: {subcase_str} (Base Case)",
                     "short_title": f"{role_name} {subcase_str} — Base Case 直接求解",
                     "prompt": (
                         f"【子問題求解：{role_name} — {subcase_str} (Base Case, 點數={k})】\n"
                         f"• 包含點：{pts_desc}\n"
+                        f"• 子問題凸包 Hull({subcase_str}) ({len(sub_hull)} 頂點)：{hull_desc}\n"
                         f"• 點數 <= 3，直接以幾何外心/中垂線求得 {subcase_str}，共生成 {len(edges_clipped)} 條 Voronoi 邊。\n\n"
                         f"{tree_txt}"
                     ),
@@ -308,6 +314,7 @@ class VoronoiApp:
                     "sub_pts": sub_pts,
                     "all_pts": sorted_pts,
                     "edges": edges_clipped,
+                    "hull": sub_hull,
                     "role_name": role_name,
                     "subcase_str": subcase_str,
                     "is_left": node_id.endswith("_L")
@@ -357,16 +364,26 @@ class VoronoiApp:
                 if (ce := clip_edge_to_box(e, VIEW_XMIN, VIEW_YMIN, VIEW_XMAX, VIEW_YMAX))
             ]
 
-            # Step C: Conquer 疊加展示 Voronoi(kl) 與 Voronoi(kr)
+            # 計算 (a) 合併前左右 2 邊的 Convex Hull 與 (b) 合併後的 Convex Hull
+            hull_l = compute_convex_hull(sl)
+            hull_r = compute_convex_hull(sr)
+            upper_tan, lower_tan = find_common_tangents(hull_l, hull_r)
+            merged_hull = merge_convex_hulls(hull_l, hull_r)
+
+            hl_desc = " -> ".join(f"({round(p.x)},{round(p.y)})" for p in hull_l)
+            hr_desc = " -> ".join(f"({round(p.x)},{round(p.y)})" for p in hull_r)
+            mh_desc = " -> ".join(f"({round(p.x)},{round(p.y)})" for p in merged_hull)
+
+            # Step C: Conquer 疊加展示 Voronoi(kl) 與 Voronoi(kr) 以及 (a) 合併前左右 Convex Hull
             raw_steps.append({
                 "subcase_tag": f"{subcase_str} [Conquer: Voronoi({kl}) + Voronoi({kr})]",
-                "short_title": f"{role_name} {subcase_str}：已完成左右子圖 Voronoi({kl}) 與 Voronoi({kr})",
+                "short_title": f"{role_name} {subcase_str}：左右子圖與 (a) 合併前左右 Convex Hull",
                 "prompt": (
                     f"【步驟 Conquer：{role_name} {subcase_str} 準備合併 Voronoi({kl}) 與 Voronoi({kr})】\n"
-                    f"左右兩個子問題已各自求解完畢：\n"
                     f"• 亮藍色邊：左子圖 Voronoi({kl}) (共 {len(left_edges)} 條邊)\n"
                     f"• 亮紫色邊：右子圖 Voronoi({kr}) (共 {len(right_edges)} 條邊)\n"
-                    f"接下來將尋找公切線與超平面 HP，將 Voronoi({kl}) 與 Voronoi({kr}) 合併為 {subcase_str}。\n\n"
+                    f"• (a) 合併前左凸包 Hull(SL) (青藍虛線, {len(hull_l)} 頂點)：{hl_desc}\n"
+                    f"• (a) 合併前右凸包 Hull(SR) (粉紫虛線, {len(hull_r)} 頂點)：{hr_desc}\n\n"
                     f"{tree_txt}"
                 ),
                 "type": "conquer",
@@ -375,24 +392,24 @@ class VoronoiApp:
                 "all_pts": sorted_pts,
                 "left_edges": left_edges,
                 "right_edges": right_edges,
+                "hull_l": hull_l,
+                "hull_r": hull_r,
                 "subcase_str": subcase_str,
                 "kl": kl,
                 "kr": kr
             })
 
-            # Step D: 凸包與外公切線
-            hull_l = compute_convex_hull(sl)
-            hull_r = compute_convex_hull(sr)
-            upper_tan, lower_tan = find_common_tangents(hull_l, hull_r)
-
+            # Step D: (a) 合併前左右凸包 + 上下外公切線 ➔ (b) 合併後凸包
             raw_steps.append({
-                "subcase_tag": f"{subcase_str} [Tangents: Voronoi({kl}) & Voronoi({kr})]",
-                "short_title": f"{role_name} {subcase_str}：尋找 Voronoi({kl}) 與 Voronoi({kr}) 外公切線",
+                "subcase_tag": f"{subcase_str} [Tangents & Hull Merge: Voronoi({kl}) & Voronoi({kr})]",
+                "short_title": f"{role_name} {subcase_str}：(a) 左右凸包公切線 ➔ (b) 合併後凸包",
                 "prompt": (
-                    f"【步驟 Tangents：{role_name} {subcase_str} (連接 Voronoi({kl}) 與 Voronoi({kr}))】\n"
-                    f"構建 Voronoi({kl}) 與 Voronoi({kr}) 的凸包，找出上、下外公切線：\n"
-                    f"• 上公切線 PaPb：({round(upper_tan[0].x)}, {round(upper_tan[0].y)}) -> ({round(upper_tan[1].x)}, {round(upper_tan[1].y)})\n"
-                    f"• 下公切線 PcPd：({round(lower_tan[0].x)}, {round(lower_tan[0].y)}) -> ({round(lower_tan[1].x)}, {round(lower_tan[1].y)})\n\n"
+                    f"【步驟 Tangents：{role_name} {subcase_str} 凸包合併 (a) 左右 Hull ➔ (b) 合併後 Hull】\n"
+                    f"• (a) 合併前左凸包 Hull(SL) (青藍虛線)：{hl_desc}\n"
+                    f"• (a) 合併前右凸包 Hull(SR) (粉紫虛線)：{hr_desc}\n"
+                    f"• 上公切線 PaPb (橘色粗虛線)：({round(upper_tan[0].x)}, {round(upper_tan[0].y)}) -> ({round(upper_tan[1].x)}, {round(upper_tan[1].y)})\n"
+                    f"• 下公切線 PcPd (橘色粗虛線)：({round(lower_tan[0].x)}, {round(lower_tan[0].y)}) -> ({round(lower_tan[1].x)}, {round(lower_tan[1].y)})\n"
+                    f"• (b) 合併後凸包 Hull({subcase_str}) (綠色粗虛線, {len(merged_hull)} 頂點)：{mh_desc}\n\n"
                     f"{tree_txt}"
                 ),
                 "type": "tangents",
@@ -401,6 +418,7 @@ class VoronoiApp:
                 "all_pts": sorted_pts,
                 "hull_l": hull_l,
                 "hull_r": hull_r,
+                "merged_hull": merged_hull,
                 "upper_tan": upper_tan,
                 "lower_tan": lower_tan,
                 "left_edges": left_edges,
@@ -521,6 +539,9 @@ class VoronoiApp:
                 "sl": sl,
                 "sr": sr,
                 "all_pts": sorted_pts,
+                "hull_l": hull_l,
+                "hull_r": hull_r,
+                "merged_hull": merged_hull,
                 "hp_edges": hp_edges,
                 "left_edges": left_edges,
                 "right_edges": right_edges,
@@ -531,20 +552,24 @@ class VoronoiApp:
                 "kr": kr
             })
 
-            # Step F: Merge 完成 Voronoi(k)
+            # Step F: Merge 完成 Voronoi(k) 與 (b) 合併後 Convex Hull
             raw_steps.append({
                 "subcase_tag": f"{subcase_str} [Merged: Voronoi({kl}) + Voronoi({kr})]",
-                "short_title": f"{role_name} {subcase_str}：完成裁切與合併 ({len(final_edges)} 邊)",
+                "short_title": f"{role_name} {subcase_str}：完成合併與 (b) 合併後 Convex Hull ({len(final_edges)} 邊)",
                 "prompt": (
                     f"【步驟 Merge：{role_name} {subcase_str} 合併完成 (Voronoi({kl}) + Voronoi({kr}) ➔ {subcase_str})】\n"
                     f"• 刪除左子圖 Voronoi({kl}) 越過 HP 跑到右側的多餘邊 ({len(left_edges) - len(kept_l)} 條)\n"
                     f"• 刪除右子圖 Voronoi({kr}) 越過 HP 跑到左側的多餘邊 ({len(right_edges) - len(kept_r)} 條)\n"
-                    f"• 保留邊與紅色 HP 縫合，完成 {subcase_str} (共 {len(final_edges)} 條邊)！\n\n"
+                    f"• 保留邊與紅色 HP 縫合，完成 {subcase_str} (共 {len(final_edges)} 條邊)！\n"
+                    f"• (b) 合併後凸包 Hull({subcase_str}) (綠色粗虛線, {len(merged_hull)} 頂點)：{mh_desc}\n\n"
                     f"{tree_txt}"
                 ),
                 "type": "final",
                 "points": sub_pts,
                 "all_pts": sorted_pts,
+                "hull_l": hull_l,
+                "hull_r": hull_r,
+                "merged_hull": merged_hull,
                 "final_edges": final_edges,
                 "hp_edges": hp_edges,
                 "subcase_str": subcase_str,
@@ -657,6 +682,7 @@ class VoronoiApp:
         step = self.step_list[self.current_step_idx]
         stype = step["type"]
         subcase_tag = step.get("subcase_tag", "")
+        show_hull = True
 
         if stype == "initial":
             for i, p in enumerate(step["pts"]):
@@ -668,9 +694,13 @@ class VoronoiApp:
             self._draw_inactive_sites(step.get("all_pts", []), sub_pts)
             is_left = step.get("is_left", True)
             edge_col = "#007BFF" if is_left else "#9B51E0"
+            hull_col = "#17A2B8" if is_left else "#E83E8C"
             pt_fill = "#0055D4" if is_left else "#8E44AD"
             pt_out = "#002B66" if is_left else "#4A154B"
             prefix = "L" if is_left else "R"
+
+            if show_hull and step.get("hull"):
+                self._draw_polygon_hull(step["hull"], color=hull_col, width=1.8, dash=(4, 2), label=f"Hull({step['subcase_str']})")
 
             for e in step["edges"]:
                 self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill=edge_col, width=2.2)
@@ -679,7 +709,7 @@ class VoronoiApp:
 
             self.canvas.create_text(
                 20, 22,
-                text=f"【{subcase_tag}】生成 {len(step['edges'])} 條 Voronoi 邊",
+                text=f"【{subcase_tag}】生成 {len(step['edges'])} 條 Voronoi 邊 | 虛線：子問題 Convex Hull",
                 fill=pt_fill, anchor=tk.W, font=("Segoe UI", 10, "bold")
             )
 
@@ -703,6 +733,11 @@ class VoronoiApp:
             active_pts = step["sl"] + step["sr"]
             self._draw_inactive_sites(step.get("all_pts", []), active_pts)
 
+            # (a) 顯示合併前左右 2 邊的 Convex Hull
+            if show_hull:
+                self._draw_polygon_hull(step.get("hull_l", []), color="#17A2B8", width=2.0, dash=(5, 3), label="(a) 合併前左凸包 Hull(SL)")
+                self._draw_polygon_hull(step.get("hull_r", []), color="#E83E8C", width=2.0, dash=(5, 3), label="(a) 合併前右凸包 Hull(SR)")
+
             for e in step["left_edges"]:
                 self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#007BFF", width=2)
             for e in step["right_edges"]:
@@ -713,7 +748,7 @@ class VoronoiApp:
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】左 Voronoi({len(step['sl'])}) ({len(step['left_edges'])} 邊) + 右 Voronoi({len(step['sr'])}) ({len(step['right_edges'])} 邊)", fill="#003366", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】左右子圖 + (a) 合併前左右 Convex Hull (青藍/粉紫虛線)", fill="#003366", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "tangents":
             active_pts = step["sl"] + step["sr"]
@@ -724,17 +759,13 @@ class VoronoiApp:
             for e in step["right_edges"]:
                 self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#EBD8FD", width=1.5)
 
-            hl = step["hull_l"]
-            if len(hl) >= 2:
-                for i in range(len(hl)):
-                    p1, p2 = hl[i], hl[(i + 1) % len(hl)]
-                    self._draw_world_line(p1.x, p1.y, p2.x, p2.y, fill="#17A2B8", width=1.5, dash=(4, 2))
+            # (a) 合併前左右 2 邊的 Convex Hull
+            self._draw_polygon_hull(step.get("hull_l", []), color="#17A2B8", width=1.8, dash=(4, 2), label="(a) 左凸包 Hull(SL)")
+            self._draw_polygon_hull(step.get("hull_r", []), color="#E83E8C", width=1.8, dash=(4, 2), label="(a) 右凸包 Hull(SR)")
 
-            hr = step["hull_r"]
-            if len(hr) >= 2:
-                for i in range(len(hr)):
-                    p1, p2 = hr[i], hr[(i + 1) % len(hr)]
-                    self._draw_world_line(p1.x, p1.y, p2.x, p2.y, fill="#E83E8C", width=1.5, dash=(4, 2))
+            # (b) 合併後的 Convex Hull 外框
+            if show_hull and step.get("merged_hull"):
+                self._draw_polygon_hull(step["merged_hull"], color="#28A745", width=2.5, dash=(8, 4), label=f"(b) 合併後凸包 Hull({step['subcase_str']})")
 
             ut = step["upper_tan"]
             self._draw_world_line(ut[0].x, ut[0].y, ut[1].x, ut[1].y, fill="#FF8C00", width=3, dash=(6, 3))
@@ -751,11 +782,15 @@ class VoronoiApp:
             for i, p in enumerate(step["sr"]):
                 self._draw_site(p, f"R{i+1}", fill="#8E44AD", outline="#4A154B")
 
-            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】┄ 橘色虛線：上 / 下外公切線", fill="#D35400", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】(a) 左右凸包 + 上下公切線 ➔ (b) 合併後凸包 (綠色虛線)", fill="#D35400", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
         elif stype == "hyperplane":
             active_pts = step["sl"] + step["sr"]
             self._draw_inactive_sites(step.get("all_pts", []), active_pts)
+
+            if show_hull:
+                self._draw_polygon_hull(step.get("hull_l", []), color="#A8DDE6", width=1.2, dash=(3, 3))
+                self._draw_polygon_hull(step.get("hull_r", []), color="#F3B0D1", width=1.2, dash=(3, 3))
 
             for e in step["left_edges"]:
                 self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#D0E2FF", width=1.5)
@@ -803,6 +838,13 @@ class VoronoiApp:
             active_pts = step["points"]
             self._draw_inactive_sites(step.get("all_pts", []), active_pts)
 
+            # (b) 顯示合併後的 Convex Hull (並以淡色保留合併前左右凸包對照)
+            if show_hull:
+                self._draw_polygon_hull(step.get("hull_l", []), color="#B2E2EA", width=1.2, dash=(3, 3))
+                self._draw_polygon_hull(step.get("hull_r", []), color="#F5B8D5", width=1.2, dash=(3, 3))
+                if step.get("merged_hull"):
+                    self._draw_polygon_hull(step["merged_hull"], color="#28A745", width=2.5, dash=(6, 3), label=f"(b) 合併後凸包 Hull({step['subcase_str']})")
+
             for e in step["final_edges"]:
                 self._draw_world_line(e.x1, e.y1, e.x2, e.y2, fill="#0066CC", width=2)
             for e in step["hp_edges"]:
@@ -811,7 +853,7 @@ class VoronoiApp:
             for i, p in enumerate(active_pts):
                 self._draw_site(p, f"P{i+1}", fill="#FF3333", outline="#880000")
 
-            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】✓ 合併完成 ({len(step['final_edges'])} 邊)", fill="#0066CC", anchor=tk.W, font=("Segoe UI", 10, "bold"))
+            self.canvas.create_text(20, 22, text=f"【{subcase_tag}】✓ 合併完成 ({len(step['final_edges'])} 邊) + (b) 合併後 Convex Hull (綠虛線)", fill="#0066CC", anchor=tk.W, font=("Segoe UI", 10, "bold"))
 
     def redraw(self):
         self.canvas.delete("all")
@@ -829,29 +871,15 @@ class VoronoiApp:
                 tags="voronoi_edge"
             )
 
-        if len(self.hull_points) >= 2:
-            n_h = len(self.hull_points)
-            for i in range(n_h):
-                p1 = self.hull_points[i]
-                p2 = self.hull_points[(i + 1) % n_h]
-                self._draw_world_line(
-                    p1.x, p1.y, p2.x, p2.y,
-                    fill="#28A745",
-                    width=2,
-                    dash=(5, 3),
-                    tags="convex_hull"
-                )
-
         for i, p in enumerate(self.points):
             self._draw_site(p, f"P{i+1}", fill="#FF3333", outline="#880000")
 
         pts_count = len(self.points)
         edge_count = len(self.edges)
-        hull_info = f" | 凸包頂點: {len(self.hull_points)}" if self.hull_points else ""
         if self.datasets and len(self.datasets) > 1:
-            self.status_var.set(f"第 {self.current_dataset_idx + 1} 組測資 (共 {len(self.datasets)} 組) | 點數: {pts_count} | 邊數: {edge_count}{hull_info}")
+            self.status_var.set(f"第 {self.current_dataset_idx + 1} 組測資 (共 {len(self.datasets)} 組) | 點數: {pts_count} | 邊數: {edge_count}")
         else:
-            self.status_var.set(f"點數: {pts_count} | Voronoi 邊數: {edge_count}{hull_info}")
+            self.status_var.set(f"點數: {pts_count} | Voronoi 邊數: {edge_count}")
 
         self.pts_listbox.delete(0, tk.END)
         for i, p in enumerate(sorted(self.points)):
@@ -937,7 +965,6 @@ class VoronoiApp:
         if 0 <= self.current_dataset_idx < len(self.datasets):
             self.points = list(self.datasets[self.current_dataset_idx])
             self.edges.clear()
-            self.hull_points.clear()
             if self.is_step_mode:
                 self.reset_step()
             self._update_dataset_nav()
