@@ -38,12 +38,12 @@ def compare_datasets():
     print("VERIFYING PYTHON VORONOI IMPLEMENTATION AGAINST JAVASCRIPT REFERENCE")
     print("=" * 80)
 
-    # 1. Test Official Sample from out1.txt
-    print("\n--- [Test 1] Official out1.txt sample ---")
-    out1_path = os.path.join(PROJECT_ROOT, "testdata", "out1.txt")
+    # 1. Test Sample Output File
+    print("\n--- [Test 1] Sample output file (sample_output.out.txt) ---")
+    out1_path = os.path.join(PROJECT_ROOT, "testdata", "sample_output.out.txt")
     out_pts, out_edges = parse_output_file(out1_path)
     print(f"Points ({len(out_pts)}):", [(p.x, p.y) for p in out_pts])
-    print(f"Ground Truth out1.txt Edges ({len(out_edges)}):")
+    print(f"Saved sample_output.out.txt Edges ({len(out_edges)}):")
     for e in out_edges:
         print(f"  E {round(e.x1)} {round(e.y1)} {round(e.x2)} {round(e.y2)}")
 
@@ -69,9 +69,9 @@ def compare_datasets():
     for e in js_square:
         print(f"  E {e[0]} {e[1]} {e[2]} {e[3]}")
 
-    # 3. Test Cases from vd_testdata.in.txt
-    print("\n--- [Test 3] Test Cases from vd_testdata.in.txt ---")
-    in_path = os.path.join(PROJECT_ROOT, "testdata", "vd_testdata.in.txt")
+    # 3. Test Cases from sample_input.in.txt
+    print("\n--- [Test 3] Test Cases from sample_input.in.txt ---")
+    in_path = os.path.join(PROJECT_ROOT, "testdata", "sample_input.in.txt")
     dsets = parse_input_file(in_path)
     print(f"Total test cases in file: {len(dsets)}")
 

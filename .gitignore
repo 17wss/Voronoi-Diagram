@@ -1,10 +1,15 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
+*.pyc
 *.py[cod]
 *$py.class
 
+# C++ build artifacts
+cpp/*.obj
+
 # PyInstaller build artifacts
 build/
+/build/main/*
 dist/
 *.spec
 
@@ -36,6 +41,3 @@ htmlcov/
 .DS_Store
 Thumbs.db
 Desktop.ini
-/__pycache__
-__pycache__/main.cpython-312.pyc
-__pycache__/main.cpython-312.pyc

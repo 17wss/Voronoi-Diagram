@@ -1,12 +1,10 @@
-"""
-Voronoi Diagram Library
-"""
-
 from .voronoi import (
     Point,
     Edge,
     compute_voronoi_upto_3,
+    base_case_cell_edges,
     compute_voronoi_divide_conquer,
+    compute_largest_empty_circle,
     merge_voronoi_diagrams,
     clip_ray_to_box,
     clip_line_to_box,
@@ -18,8 +16,6 @@ from .voronoi import (
 from .convex_hull import (
     compute_convex_hull,
     find_common_tangents,
-    merge_convex_hulls,
-    convex_hull_from_voronoi_rays,
     cross_product,
 )
 from .hyperplane import (
@@ -34,12 +30,15 @@ from .file_io import (
     parse_output_file,
     format_output_data,
 )
+from .cpp_backend import is_cpp_available
 
 __all__ = [
     "Point",
     "Edge",
     "compute_voronoi_upto_3",
+    "base_case_cell_edges",
     "compute_voronoi_divide_conquer",
+    "compute_largest_empty_circle",
     "merge_voronoi_diagrams",
     "clip_ray_to_box",
     "clip_line_to_box",
@@ -49,8 +48,6 @@ __all__ = [
     "clip_edge_to_box",
     "compute_convex_hull",
     "find_common_tangents",
-    "merge_convex_hulls",
-    "convex_hull_from_voronoi_rays",
     "cross_product",
     "construct_hyperplane",
     "VoronoiCellEdge",
@@ -60,4 +57,5 @@ __all__ = [
     "write_output_file",
     "parse_output_file",
     "format_output_data",
+    "is_cpp_available",
 ]

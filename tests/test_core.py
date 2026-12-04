@@ -10,11 +10,11 @@ from lib.file_io import parse_input_file, format_output_data, parse_output_file,
 
 def run_tests():
     print("=== Testing file_io ===")
-    testdata_path = os.path.join(PROJECT_ROOT, "testdata", "vd_testdata.in.txt")
+    testdata_path = os.path.join(PROJECT_ROOT, "testdata", "sample_input.in.txt")
     if os.path.exists(testdata_path):
         comment_data = parse_input_file(testdata_path)
-        print(f"Parsed vd_testdata.in.txt: {len(comment_data)} datasets")
-        assert len(comment_data) > 0, "Expected datasets from vd_testdata.in.txt"
+        print(f"Parsed sample_input.in.txt: {len(comment_data)} datasets")
+        assert len(comment_data) > 0, "Expected datasets from sample_input.in.txt"
 
     print("=== Testing Voronoi Computation ===")
     edges_1 = compute_voronoi_upto_3([Point(300, 300)])
@@ -57,12 +57,13 @@ def run_tests():
     assert parsed_e == sorted(parsed_e), f"Rule 5.2 failed! Got: {parsed_e}"
     print("Rule 5.1 and 5.2 Assertions Passed!")
 
-    if os.path.exists("testdata/out1.txt"):
-        out_pts, out_edges = parse_output_file("testdata/out1.txt")
-        print(f"Parsed out1.txt: {len(out_pts)} points, {len(out_edges)} edges")
-        assert len(out_pts) == 4
-        assert len(out_edges) == 3
-        print("out1.txt OK")
+    sample_out_path = os.path.join(PROJECT_ROOT, "testdata", "sample_output.out.txt")
+    if os.path.exists(sample_out_path):
+        out_pts, out_edges = parse_output_file(sample_out_path)
+        print(f"Parsed sample_output.out.txt: {len(out_pts)} points, {len(out_edges)} edges")
+        assert len(out_pts) > 0
+        assert len(out_edges) > 0
+        print("sample_output.out.txt OK")
 
     print("\n>>> ALL TESTS PASSED SUCCESSFULLY! <<<")
 

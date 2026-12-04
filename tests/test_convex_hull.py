@@ -4,6 +4,7 @@ Unit tests for convex_hull.py
 
 import os
 import sys
+from typing import List, Tuple, Optional
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
@@ -13,8 +14,8 @@ from lib.voronoi import Point
 from lib.convex_hull import (
     compute_convex_hull,
     find_common_tangents,
-    merge_convex_hulls,
-    cross_product
+    cross_product,
+    EPSILON,
 )
 
 
@@ -42,6 +43,76 @@ def test_convex_hull_basics():
     assert len(hull_col) == 2
     assert hull_col[0] == Point(0, 0) and hull_col[1] == Point(3, 3)
     print("Test Collinear passed!")
+
+
+def merge_convex_hulls(
+    hull_left: List[Point],
+    hull_right: List[Point],
+    tangents: Optional[Tuple[Tuple[Point, Point], Tuple[Point, Point]]] = None
+) -> List[Point]:
+    """
+    利用上下外公切線於 O(n) 合併兩個線性分離凸包（保留於測試檔對照驗證用）。
+    """
+    n_l = len(hull_left)
+    n_r = len(hull_right)
+
+    if n_l == 0:
+        return list(hull_right)
+    if n_r == 0:
+        return list(hull_left)
+
+    if tangents is None:
+        (pa, pb), (pc, pd) = find_common_tangents(hull_left, hull_right)
+    else:
+        (pa, pb), (pc, pd) = tangents
+
+    if n_l <= 2 and n_r <= 2:
+        all_h = hull_left + hull_right
+        p0 = all_h[0]
+        p_far = max(all_h, key=lambda p: (p.x - p0.x) ** 2 + (p.y - p0.y) ** 2)
+        if all(abs(cross_product(p0, p_far, p)) <= EPSILON for p in all_h):
+            return [min(all_h), max(all_h)] if min(all_h) != max(all_h) else [min(all_h)]
+
+    idx_a = hull_left.index(pa)
+    idx_b = hull_right.index(pb)
+    idx_c = hull_left.index(pc)
+    idx_d = hull_right.index(pd)
+
+    merged = []
+    cur = idx_c
+    while True:
+        merged.append(hull_left[cur])
+        if cur == idx_a:
+            break
+        cur = (cur + 1) % n_l
+
+    cur = idx_b
+    while True:
+        merged.append(hull_right[cur])
+        if cur == idx_d:
+            break
+        cur = (cur + 1) % n_r
+
+    if len(merged) >= 3:
+        cleaned = []
+        for p in merged:
+            if cleaned and p == cleaned[-1]:
+                continue
+            while len(cleaned) >= 2 and cross_product(cleaned[-2], cleaned[-1], p) <= EPSILON:
+                cleaned.pop()
+            cleaned.append(p)
+        changed = True
+        while changed and len(cleaned) >= 3:
+            changed = False
+            if cross_product(cleaned[-2], cleaned[-1], cleaned[0]) <= EPSILON:
+                cleaned.pop()
+                changed = True
+            elif cross_product(cleaned[-1], cleaned[0], cleaned[1]) <= EPSILON:
+                cleaned.pop(0)
+                changed = True
+        merged = cleaned
+
+    return merged
 
 
 def test_common_tangents_and_merge():
@@ -84,9 +155,61 @@ def test_common_tangents_and_merge():
     print("Test Common Tangents and Merge passed successfully!")
 
 
-def test_convex_hull_from_voronoi_rays():
-    from lib.convex_hull import VoronoiRay, convex_hull_from_voronoi_rays
+class VoronoiRay:
+    """
+    表示一條由 Voronoi 頂點向外射至無窮遠的無窮射線（講義 Slide 4-37 & 4-38 理論驗證用）。
+    """
+    def __init__(self, origin: Point, direction: Tuple[float, float], left_site: Point, right_site: Point):
+        self.origin = origin
+        self.direction = direction
+        self.left_site = left_site
+        self.right_site = right_site
 
+    def __repr__(self):
+        return f"VoronoiRay(origin={self.origin}, dir={self.direction}, left={self.left_site}, right={self.right_site})"
+
+
+def convex_hull_from_voronoi_rays(rays: List[VoronoiRay]) -> List[Point]:
+    """
+    由 Voronoi Diagram 的無窮射線於 O(n) 時間內建構凸包（講義 Slide 4-38）。
+    """
+    if not rays:
+        return []
+
+    site_to_rays = {}
+    for r in rays:
+        site_to_rays.setdefault(r.left_site, []).append(r)
+        site_to_rays.setdefault(r.right_site, []).append(r)
+
+    start_ray = rays[0]
+    curr_ray = start_ray
+
+    hull_vertices = []
+    visited_rays = set()
+
+    while True:
+        pi = curr_ray.left_site
+        hull_vertices.append(pi)
+        visited_rays.add(curr_ray)
+
+        candidate_rays = site_to_rays.get(pi, [])
+        next_ray = None
+        for r in candidate_rays:
+            if r is not curr_ray and r.right_site == pi:
+                next_ray = r
+                break
+
+        if next_ray is None or next_ray in visited_rays:
+            break
+
+        curr_ray = next_ray
+        if curr_ray == start_ray:
+            break
+
+    return hull_vertices
+
+
+def test_convex_hull_from_voronoi_rays():
     p1 = Point(150, 150)
     p2 = Point(450, 150)
     p3 = Point(300, 450)

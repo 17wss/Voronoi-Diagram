@@ -86,8 +86,8 @@ def clip_line_to_box(px: float, py: float, dx: float, dy: float,
     dx /= norm
     dy /= norm
 
-    t_min = -1e9
-    t_max = 1e9
+    t_min = -1e12
+    t_max = 1e12
 
     checks = [
         (-dx, px - xmin),
@@ -126,7 +126,7 @@ def clip_ray_to_box(px: float, py: float, dx: float, dy: float,
     dy /= norm
 
     t_min = 0.0
-    t_max = 1e9
+    t_max = 1e12
 
     checks = [
         (-dx, px - xmin),
@@ -252,9 +252,12 @@ def compute_voronoi_3_points(points, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0)
 
 
 def compute_voronoi_upto_3(points, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
+    seen = set()
     unique_pts = []
     for p in points:
-        if not any(p == u for u in unique_pts):
+        key = (round(p.x, 6), round(p.y, 6))
+        if key not in seen:
+            seen.add(key)
             unique_pts.append(p)
 
     n = len(unique_pts)
@@ -276,9 +279,65 @@ def compute_voronoi_upto_3(points, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
 base_case = compute_voronoi_upto_3
 
 
-# ---------------------------------------------------------
+def base_case_cell_edges(points, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
+    from .hyperplane import VoronoiCellEdge
+
+    n = len(points)
+    if n <= 1:
+        return []
+    if n == 2:
+        p1, p2 = points[0], points[1]
+        e = compute_bisector_edge(p1, p2, xmin, ymin, xmax, ymax)
+        if e:
+            return [VoronoiCellEdge(Point(e.x1, e.y1), Point(e.x2, e.y2), p1, p2)]
+        return []
+
+    p1, p2, p3 = points[0], points[1], points[2]
+    cross = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+    if abs(cross) < 1e-5:
+        dx = p2.x - p1.x
+        dy = p2.y - p1.y
+        if abs(dx) < EPSILON and abs(dy) < EPSILON:
+            dx = p3.x - p1.x
+            dy = p3.y - p1.y
+
+        def proj(p):
+            return (p.x - p1.x) * dx + (p.y - p1.y) * dy
+
+        sorted_pts = sorted([p1, p2, p3], key=proj)
+        res = []
+        e1 = compute_bisector_edge(sorted_pts[0], sorted_pts[1], xmin, ymin, xmax, ymax)
+        if e1:
+            res.append(VoronoiCellEdge(Point(e1.x1, e1.y1), Point(e1.x2, e1.y2), sorted_pts[0], sorted_pts[1]))
+        e2 = compute_bisector_edge(sorted_pts[1], sorted_pts[2], xmin, ymin, xmax, ymax)
+        if e2:
+            res.append(VoronoiCellEdge(Point(e2.x1, e2.y1), Point(e2.x2, e2.y2), sorted_pts[1], sorted_pts[2]))
+        return res
+
+    cc = compute_circumcenter(p1, p2, p3)
+    if cc is None:
+        return []
+
+    res = []
+    pairs = [(p1, p2, p3), (p2, p3, p1), (p3, p1, p2)]
+    for pa, pb, popp in pairs:
+        mx = (pa.x + pb.x) / 2.0
+        my = (pa.y + pb.y) / 2.0
+        dx = pb.x - pa.x
+        dy = pb.y - pa.y
+        rx = -dy
+        ry = dx
+        if rx * (mx - popp.x) + ry * (my - popp.y) < 0:
+            rx = -rx
+            ry = -ry
+        ray_res = clip_ray_to_box(cc.x, cc.y, rx, ry, xmin, ymin, xmax, ymax)
+        if ray_res:
+            p_start, p_end = ray_res
+            res.append(VoronoiCellEdge(Point(p_start[0], p_start[1]), Point(p_end[0], p_end[1]), pa, pb))
+    return res
+
+
 def clip_edge_to_box(edge: Edge, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
-    """Clips an Edge line segment to the bounding box [xmin, ymin, xmax, ymax] using Liang-Barsky."""
     dx = edge.x2 - edge.x1
     dy = edge.y2 - edge.y1
     p = [-dx, dx, -dy, dy]
@@ -310,7 +369,6 @@ def clip_edge_to_box(edge: Edge, xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0):
         return None
     return Edge(nx1, ny1, nx2, ny2)
 
-# ---------------------------------------------------------
 
 def merge_voronoi_diagrams(
     sl_points,
@@ -319,17 +377,12 @@ def merge_voronoi_diagrams(
     right_edges,
     xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0
 ):
-    """
-    High-level merge of VD(S_L) and VD(S_R) using the Hyperplane (HP) algorithm.
-    """
     from .convex_hull import compute_convex_hull
     from .hyperplane import construct_hyperplane, VoronoiCellEdge
 
-    # Build convex hulls
     hull_left = compute_convex_hull(sl_points)
     hull_right = compute_convex_hull(sr_points)
 
-    # Convert generic edges into VoronoiCellEdge with closest generator sites
     cell_edges_left = []
     for e in left_edges:
         mid = Point((e.x1 + e.x2) / 2.0, (e.y1 + e.y2) / 2.0)
@@ -366,51 +419,69 @@ def merge_voronoi_diagrams(
 
 def _compute_voronoi_dc_recursive(
     sorted_pts,
-    bmin=-500000.0,
-    bmax=500000.0
+    bmin=-5e8,
+    bmax=5e8
 ):
+    from .convex_hull import compute_convex_hull, find_common_tangents
+    from .hyperplane import construct_hyperplane
+
     n = len(sorted_pts)
     if n <= 3:
-        return base_case(sorted_pts, bmin, bmin, bmax, bmax)
+        cell_edges = base_case_cell_edges(sorted_pts, bmin, bmin, bmax, bmax)
+        hull = compute_convex_hull(sorted_pts, already_sorted=True)
+        return cell_edges, hull
 
     mid = n // 2
     sl = sorted_pts[:mid]
     sr = sorted_pts[mid:]
 
-    left_edges = _compute_voronoi_dc_recursive(sl, bmin, bmax)
-    right_edges = _compute_voronoi_dc_recursive(sr, bmin, bmax)
+    left_cells, hull_left = _compute_voronoi_dc_recursive(sl, bmin, bmax)
+    right_cells, hull_right = _compute_voronoi_dc_recursive(sr, bmin, bmax)
 
-    return merge_voronoi_diagrams(sl, sr, left_edges, right_edges, bmin, bmin, bmax, bmax)
+    tangents = find_common_tangents(hull_left, hull_right)
+    merged_hull = compute_convex_hull(sorted_pts, already_sorted=True)
+
+    _, kept_left, kept_right, hp_cells = construct_hyperplane(
+        sl, sr,
+        left_cells, right_cells,
+        hull_left, hull_right,
+        bmin, bmin, bmax, bmax,
+        tangents=tangents,
+        return_hp_cell_edges=True
+    )
+
+    return hp_cells + kept_left + kept_right, merged_hull
 
 
 def compute_voronoi_divide_conquer(
     points,
-    xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0
+    xmin=0.0, ymin=0.0, xmax=600.0, ymax=600.0,
+    use_cpp=True
 ):
-    """
-    Full Divide-and-Conquer Voronoi Diagram algorithm for any N points!
-    - Base case: N <= 3 (calls analytic geometric solver base_case)
-    - Recursive step: splits points at median x, solves VD(S_L) and VD(S_R) in an
-      unbounded/large domain so out-of-bounds circumcenters are preserved during merge,
-      then clips the final diagram to [xmin, ymin, xmax, ymax].
-    """
-    # Remove duplicates
+    if use_cpp:
+        from .cpp_backend import compute_voronoi_cpp
+        cpp_res = compute_voronoi_cpp(points, xmin, ymin, xmax, ymax)
+        if cpp_res is not None:
+            return cpp_res
+
+    seen = set()
     unique_pts = []
     for p in points:
-        if not any(p == u for u in unique_pts):
+        key = (round(p.x, 6), round(p.y, 6))
+        if key not in seen:
+            seen.add(key)
             unique_pts.append(p)
 
     n = len(unique_pts)
     if n <= 3:
         return base_case(unique_pts, xmin, ymin, xmax, ymax)
 
-    # Sort by x ascending, then y ascending
     sorted_pts = sorted(unique_pts, key=lambda p: (p.x, p.y))
 
-    BMIN, BMAX = -500000.0, 500000.0
-    raw_edges = _compute_voronoi_dc_recursive(sorted_pts, BMIN, BMAX)
+    BMIN, BMAX = -5e8, 5e8
+    raw_cells, _ = _compute_voronoi_dc_recursive(sorted_pts, BMIN, BMAX)
+    raw_edges = [ce.to_edge() for ce in raw_cells]
 
-    # If the caller itself requested the large BMIN..BMAX box, return raw_edges directly
     if xmin <= BMIN + 1.0 and ymin <= BMIN + 1.0 and xmax >= BMAX - 1.0 and ymax >= BMAX - 1.0:
         raw_edges.sort()
         return raw_edges
@@ -424,3 +495,78 @@ def compute_voronoi_divide_conquer(
     clipped_edges.sort()
     return clipped_edges
 
+
+def compute_largest_empty_circle(points):
+    from .convex_hull import cross_product
+
+    seen = set()
+    unique_pts = []
+    for p in points:
+        key = (round(p.x, 6), round(p.y, 6))
+        if key not in seen:
+            seen.add(key)
+            unique_pts.append(p)
+
+    if len(unique_pts) < 3:
+        return None
+
+    sorted_pts = sorted(unique_pts, key=lambda p: (p.x, p.y))
+    BMIN, BMAX = -5e8, 5e8
+    raw_cells, hull = _compute_voronoi_dc_recursive(sorted_pts, BMIN, BMAX)
+
+    if len(hull) < 3:
+        return None
+
+    h_len = len(hull)
+
+    def _in_hull(pt: Point) -> bool:
+        for i in range(h_len):
+            if cross_product(hull[i], hull[(i + 1) % h_len], pt) < -1e-5:
+                return False
+        return True
+
+    def _seg_intersect(a1: Point, a2: Point, b1: Point, b2: Point):
+        d1x, d1y = a2.x - a1.x, a2.y - a1.y
+        d2x, d2y = b2.x - b1.x, b2.y - b1.y
+        denom = d1x * d2y - d1y * d2x
+        if abs(denom) < 1e-11:
+            return None
+        rx, ry = b1.x - a1.x, b1.y - a1.y
+        t = (rx * d2y - ry * d2x) / denom
+        u = (rx * d1y - ry * d1x) / denom
+        if -1e-6 <= t <= 1.0 + 1e-6 and -1e-6 <= u <= 1.0 + 1e-6:
+            return Point(a1.x + t * d1x, a1.y + t * d1y)
+        return None
+
+    cand_seen = set()
+    candidates = []
+
+    def _add_candidate(pt: Point):
+        k = (round(pt.x, 3), round(pt.y, 3))
+        if k not in cand_seen:
+            cand_seen.add(k)
+            candidates.append(pt)
+
+    for ce in raw_cells:
+        for ep in (ce.p1, ce.p2):
+            if BMIN + 1.0 < ep.x < BMAX - 1.0 and BMIN + 1.0 < ep.y < BMAX - 1.0:
+                if _in_hull(ep):
+                    _add_candidate(ep)
+        for i in range(h_len):
+            inter = _seg_intersect(ce.p1, ce.p2, hull[i], hull[(i + 1) % h_len])
+            if inter is not None:
+                _add_candidate(inter)
+
+    if not candidates:
+        return None
+
+    best_center = None
+    best_radius = -1.0
+    for c in candidates:
+        r_sq = min((c.x - p.x) ** 2 + (c.y - p.y) ** 2 for p in unique_pts)
+        r = math.sqrt(r_sq)
+        if r > best_radius:
+            best_radius = r
+            best_center = c
+
+    return best_center, best_radius, hull
