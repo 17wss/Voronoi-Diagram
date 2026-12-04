@@ -7,7 +7,7 @@ An interactive 2D **Voronoi Diagram** desktop application built with Python (`Tk
 ## 1. What Does This Program Do?
 
 - **Interactive Voronoi Diagram Construction**: Click directly on the canvas or load multi-dataset text files to compute the exact Voronoi Diagram for arbitrary $N$ points.
-- **Divide & Conquer Step-by-Step Demo**: Visually steps through each recursive subproblem—*Divide*, *Base Case ($N \le 3$)*, *Conquer*, *Common Tangents & Convex Hull*, *Hyperplane (HP) Tracing*, and *Final Merge*—with step counter `步數 (n / total)`.
+- **Divide & Conquer Step-by-Step Demo**: Visually steps through each recursive subproblem—Divide, Base Case ($N \le 3$), Conquer, Common Tangents & Convex Hull, Hyperplane (HP) Tracing, and Final Merge—with step counter `Step (n / total)`.
 - **Largest Empty Circle (LEC) Application**: Toggleable overlay that computes the mathematically exact Largest Empty Circle constrained inside the Convex Hull (useful for 5G coverage-hole detection, new facility/store placement, and obnoxious facility location).
 - **File I/O & Lexical Order**: Reads standard, `#`-commented, and multi-dataset input files; exports points and clipped edges in strict lexical order (`P x y` and `E x1 y1 x2 y2`) and supports re-importing exported output files for verification.
 
@@ -17,7 +17,10 @@ An interactive 2D **Voronoi Diagram** desktop application built with Python (`Tk
 vonori/
 ├── main.py                 # Tkinter GUI, Step-by-Step demo & LEC visualization
 ├── cpp/
-│   └── voronoi_core.cpp    # C++17 O(n log n) D&C Voronoi engine (compiled to DLL)
+│   ├── geometry.hpp        # Shared Pt/CellEdge/VKey types & Liang-Barsky clipping
+│   ├── convex_hull.hpp/.cpp# Andrew's Monotone Chain & O(n) common tangents
+│   ├── hyperplane.hpp/.cpp # O(n) cyclic edge chaining, HP tracing & BFS pruning
+│   └── voronoi.hpp/.cpp    # Base cases, D&C recursion & extern "C" DLL exports
 ├── lib/
 │   ├── __init__.py         # Package exports
 │   ├── cpp_backend.py      # ctypes loader for voronoi_core.dll (supports PyInstaller)
@@ -44,7 +47,10 @@ vonori/
 | File | Role |
 | :--- | :--- |
 | `main.py` | Interactive Tkinter desktop app: click-to-add sites, Voronoi rendering, D&C Step-by-Step mode, Largest Empty Circle (LEC) overlay, and dataset navigation. |
-| `cpp/voronoi_core.cpp` | C++17 port of the complete $O(n \log n)$ D&C Voronoi core using flat `std::vector` structs and integer site IDs; exports `compute_voronoi_c` and `free_voronoi_buffer`. |
+| `cpp/geometry.hpp` | Shared C++17 primitives (`Pt`, `CellEdge`, `EdgeOut`, `VKey`) and inline geometry/clipping helpers. |
+| `cpp/convex_hull.hpp/.cpp` | C++17 Andrew's Monotone Chain (`compute_convex_hull_sorted`) and $O(n)$ `find_common_tangents`. |
+| `cpp/hyperplane.hpp/.cpp` | C++17 $O(n)$ `build_site_cyclic_order`, `merge_with_hyperplane`, and BFS `prune_side_edges`. |
+| `cpp/voronoi.hpp/.cpp` | C++17 base cases, D&C recursion, and `extern "C"` DLL exports (`compute_voronoi_c`, `free_voronoi_buffer`). |
 | `lib/cpp_backend.py` | Zero-dependency `ctypes` wrapper that locates `voronoi_core.dll` (both locally and inside PyInstaller's `sys._MEIPASS`) and manages native buffer cleanup. |
 | `lib/voronoi.py` | Pure-Python D&C Voronoi implementation (`compute_voronoi_divide_conquer`, automatically dispatching to C++ when available), $N \le 3$ base cases, Liang–Barsky clipping, and `compute_largest_empty_circle`. |
 | `lib/convex_hull.py` | 2D cross product, Andrew's Monotone Chain (`compute_convex_hull`, $O(n)$ when `already_sorted=True`), and $O(n)$ two-pointer `find_common_tangents`. |
@@ -86,7 +92,7 @@ py -3 tests/run_all.py
 
 ```cmd
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-cl /nologo /O2 /LD /MT /EHsc /std:c++17 /Fe:lib\voronoi_core.dll /Fo:cpp\voronoi_core.obj cpp\voronoi_core.cpp
+cl /nologo /O2 /LD /MT /EHsc /std:c++17 /Fe:lib\voronoi_core.dll /Fo:cpp\ cpp\convex_hull.cpp cpp\hyperplane.cpp cpp\voronoi.cpp
 ```
 
 > `/MT` statically links the C++ runtime so `lib/voronoi_core.dll` has no external Visual C++ Redistributable dependency.
@@ -160,13 +166,7 @@ Finds the largest circle containing no sites whose center lies inside or on $\te
    - Selects the earliest hit (`min t_val`), records `(hit_pt, px, py)` in `edge_cuts`, appends `[v_curr, best_hit_pt]` as a new `VoronoiCellEdge`, and switches `px` and/or `py` to `other_site` across the hit edge(s) (handling simultaneous cocircular hits).
    - Terminates when $(p_x, p_y) = (P_c, P_d)$ and clips the final ray to the bounding box.
 3. **Redundant Edge Pruning (`_prune_side_edges`) — $O(n)$**:
-   - **Cut edges**: Splits each cut edge at its sorted cut points into sub-segments `[u, v]` and tests the midpoint $m$ against the hit point $h$ via $O(1)$ dot product:
-
-     $$
-     \text{val} = (m - h) \cdot (p_y - p_x)
-     $$
-
-     Keeps $\text{val} \le 0$ for $S_L$ ($\text{val} \ge 0$ for $S_R$). Interior endpoints of discarded halves are pushed into `discard_vertex_queue`.
+   - **Cut edges**: Splits each cut edge at its sorted cut points into sub-segments `[u, v]` and tests the midpoint $m$ against the hit point $h$ via $O(1)$ dot product: $\text{val} = (m - h) \cdot (p_y - p_x)$. Keeps $\text{val} \le 0$ for $S_L$ ($\text{val} \ge 0$ for $S_R$). Interior endpoints of discarded halves are pushed into `discard_vertex_queue`.
    - **Uncut edges**: Builds an adjacency list `uncut_adj` over interior vertices and runs a single **$O(n)$ BFS flood-fill** from `discard_vertex_queue` (plus vertex-hit cases) to remove all connected uncut edges lying on the wrong side of HP.
 
 ---
@@ -198,9 +198,9 @@ O(1), & n \le 3 \\
 
 ---
 
-## 7. C++ Acceleration & Benchmark Comparison (`cpp/voronoi_core.cpp`)
+## 7. C++ Acceleration & Benchmark Comparison (`cpp/`)
 
-To eliminate Python interpreter and object-allocation overhead on large point sets, the entire D&C Voronoi compute core is mirrored in C++17 (`cpp/voronoi_core.cpp`) and loaded via Python's built-in `ctypes` (`lib/cpp_backend.py`). Python crosses the FFI boundary **only once per computation** (passing a flat `double[]` of site coordinates and receiving a flat `double[]` of clipped edges), with automatic fallback to pure Python if the DLL is absent.
+To eliminate Python interpreter and object-allocation overhead on large point sets, the entire D&C Voronoi compute core is mirrored in modular C++17 (`cpp/geometry.hpp`, `cpp/convex_hull.cpp`, `cpp/hyperplane.cpp`, `cpp/voronoi.cpp`) and loaded via Python's built-in `ctypes` (`lib/cpp_backend.py`). Python crosses the FFI boundary **only once per computation** (passing a flat `double[]` of site coordinates and receiving a flat `double[]` of clipped edges), with automatic fallback to pure Python if the DLL is absent.
 
 ### Pure Python vs. C++ DLL Benchmark
 Verified on Windows x64 (Python 3.12.10, MSVC `/O2 /MT`) with exact edge-by-edge agreement against pure Python (max coordinate difference $\le 3.18 \times 10^{-6}$ px) and **8 / 8** match on `tests/verify_with_js.py`:
