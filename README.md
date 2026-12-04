@@ -160,8 +160,12 @@ Finds the largest circle containing no sites whose center lies inside or on $\te
    - Selects the earliest hit (`min t_val`), records `(hit_pt, px, py)` in `edge_cuts`, appends `[v_curr, best_hit_pt]` as a new `VoronoiCellEdge`, and switches `px` and/or `py` to `other_site` across the hit edge(s) (handling simultaneous cocircular hits).
    - Terminates when $(p_x, p_y) = (P_c, P_d)$ and clips the final ray to the bounding box.
 3. **Redundant Edge Pruning (`_prune_side_edges`) — $O(n)$**:
-   - **Cut edges**: Splits each cut edge at its sorted cut points into sub-segments `[u, v]` and tests the midpoint `mid` via $O(1)$ dot product:
-     $$\text{val} = (\text{mid} - \text{hit\_pt}) \cdot (p_y - p_x)$$
+   - **Cut edges**: Splits each cut edge at its sorted cut points into sub-segments `[u, v]` and tests the midpoint $m$ against the hit point $h$ via $O(1)$ dot product:
+
+     $$
+     \text{val} = (m - h) \cdot (p_y - p_x)
+     $$
+
      Keeps $\text{val} \le 0$ for $S_L$ ($\text{val} \ge 0$ for $S_R$). Interior endpoints of discarded halves are pushed into `discard_vertex_queue`.
    - **Uncut edges**: Builds an adjacency list `uncut_adj` over interior vertices and runs a single **$O(n)$ BFS flood-fill** from `discard_vertex_queue` (plus vertex-hit cases) to remove all connected uncut edges lying on the wrong side of HP.
 
@@ -184,7 +188,13 @@ By Euler's formula for planar graphs ($V - E + F = 2$), a Voronoi diagram of $n$
 | **Full Voronoi Diagram** | **Divide & Conquer** | **$O(n \log n)$** | **$O(n)$** |
 
 ### Recurrence Relation
-$$T(n) = \begin{cases} O(1), & n \le 3 \\ 2T\!\left(\dfrac{n}{2}\right) + O(n), & n > 3 \end{cases} \implies T(n) = O(n \log n)$$
+
+```math
+T(n) = \begin{cases}
+O(1), & n \le 3 \\
+2T\!\left(\dfrac{n}{2}\right) + O(n), & n > 3
+\end{cases} \implies T(n) = O(n \log n)
+```
 
 ---
 
