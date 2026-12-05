@@ -57,7 +57,9 @@ inline bool ray_segment_intersection(
     double dy = p1.y - origin.y;
     double t = (dx * sy - dy * sx) / denom;
     double u = (dx * ry - dy * rx) / denom;
-    if (t >= -1e-6 && u >= -1e-6 && u <= 1.0 + 1e-6) {
+    double seg_len = std::hypot(sx, sy);
+    double u_tol = (seg_len > 1.0) ? (1e-4 / seg_len) : 1e-4;
+    if (t >= -1e-6 && u >= -u_tol && u <= 1.0 + u_tol) {
         t_out = (t > 0.0) ? t : 0.0;
         hit_pt = {origin.x + t_out * rx, origin.y + t_out * ry};
         return true;
@@ -192,6 +194,7 @@ std::vector<CellEdge> prune_side_edges(
 
         double dx = edge.p2.x - edge.p1.x;
         double dy = edge.p2.y - edge.p1.y;
+        double len2 = dx * dx + dy * dy;
         struct Item {
             Pt pt;
             bool has_cut;
@@ -203,9 +206,15 @@ std::vector<CellEdge> prune_side_edges(
         items.push_back({edge.p1, false, {}, 0.0});
         for (const auto& c : cuts) {
             double pr = (c.hit_pt.x - edge.p1.x) * dx + (c.hit_pt.y - edge.p1.y) * dy;
-            items.push_back({c.hit_pt, true, c, pr});
+            if (pr <= 0.0 || dist_pt(c.hit_pt, edge.p1) < 1e-3) {
+                items.push_back({edge.p1, true, c, 0.0});
+            } else if (pr >= len2 || dist_pt(c.hit_pt, edge.p2) < 1e-3) {
+                items.push_back({edge.p2, true, c, len2});
+            } else {
+                items.push_back({c.hit_pt, true, c, pr});
+            }
         }
-        items.push_back({edge.p2, false, {}, dx * dx + dy * dy});
+        items.push_back({edge.p2, false, {}, len2});
         std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.proj < b.proj; });
 
         std::vector<Item> dedup;
@@ -259,9 +268,21 @@ std::vector<CellEdge> prune_side_edges(
         for (int eidx : it_adj->second) {
             if (discarded_uncut[eidx]) continue;
             const CellEdge& e = edges[eidx];
-            Pt mid = {0.5 * (e.p1.x + e.p2.x), 0.5 * (e.p1.y + e.p2.y)};
+            bool p1_is_vk = (vkey(e.p1) == kv.first);
+            const Pt& v_at = p1_is_vk ? e.p1 : e.p2;
+            const Pt& v_other = p1_is_vk ? e.p2 : e.p1;
+            double edx = v_other.x - v_at.x;
+            double edy = v_other.y - v_at.y;
+            double elen = std::hypot(edx, edy);
+            Pt test_pt = v_at;
+            if (elen > 1e-9) {
+                double step = std::min(0.5 * elen, 1.0);
+                test_pt = {v_at.x + edx * (step / elen), v_at.y + edy * (step / elen)};
+            }
+            double own_dist = dist_pt(test_pt, pts[e.s_left]);
             for (const auto& ci : kv.second) {
-                if (!on_keep_side(mid, ci)) {
+                const Pt& opp_site = is_left_side ? pts[ci.py] : pts[ci.px];
+                if (dist_pt(test_pt, opp_site) < own_dist - 1e-6) {
                     discarded_uncut[eidx] = 1;
                     const Pt eps[2] = {e.p1, e.p2};
                     for (const Pt& ep : eps) {
@@ -444,19 +465,54 @@ std::vector<CellEdge> merge_with_hyperplane(
         }
 
         int cur_px = px, cur_py = py;
-        int new_px = px, new_py = py;
         just_crossed.clear();
+        std::vector<int> cand_left;
+        std::vector<int> cand_right;
 
         for (const auto& h : hits) {
             if (std::fabs(h.t - best_t) >= 1e-5) break;
             if (h.is_left) {
                 left_cuts[h.edge_idx].push_back({h.pt, cur_px, cur_py});
-                new_px = h.other_site;
+                if (std::find(cand_left.begin(), cand_left.end(), h.other_site) == cand_left.end()) {
+                    cand_left.push_back(h.other_site);
+                }
             } else {
                 right_cuts[h.edge_idx].push_back({h.pt, cur_px, cur_py});
-                new_py = h.other_site;
+                if (std::find(cand_right.begin(), cand_right.end(), h.other_site) == cand_right.end()) {
+                    cand_right.push_back(h.other_site);
+                }
             }
             just_crossed.push_back({h.is_left, h.edge_idx});
+        }
+
+        if (cand_left.empty()) cand_left.push_back(cur_px);
+        if (cand_right.empty()) cand_right.push_back(cur_py);
+        int new_px = cand_left.back();
+        int new_py = cand_right.back();
+
+        if (cand_left.size() > 1 || cand_right.size() > 1) {
+            double best_margin = 1e300;
+            for (int c_px : cand_left) {
+                for (int c_py : cand_right) {
+                    double crx = 0.0, cry = 0.0;
+                    get_downward_bisector_dir(pts[c_px], pts[c_py], crx, cry);
+                    double ref_dot = (pts[c_px].x - best_hit_pt.x) * crx + (pts[c_px].y - best_hit_pt.y) * cry;
+                    double max_excess = -1e300;
+                    for (int s : cand_left) {
+                        double ex = ((pts[s].x - best_hit_pt.x) * crx + (pts[s].y - best_hit_pt.y) * cry) - ref_dot;
+                        if (ex > max_excess) max_excess = ex;
+                    }
+                    for (int s : cand_right) {
+                        double ex = ((pts[s].x - best_hit_pt.x) * crx + (pts[s].y - best_hit_pt.y) * cry) - ref_dot;
+                        if (ex > max_excess) max_excess = ex;
+                    }
+                    if (max_excess < best_margin) {
+                        best_margin = max_excess;
+                        new_px = c_px;
+                        new_py = c_py;
+                    }
+                }
+            }
         }
 
         px = new_px;

@@ -68,7 +68,9 @@ def ray_segment_intersection(
     t = (dx * sy - dy * sx) / denom
     u = (dx * ry - dy * rx) / denom
 
-    if t >= -1e-6 and -1e-6 <= u <= 1.0 + 1e-6:
+    seg_len = math.hypot(sx, sy)
+    u_tol = 1e-4 / seg_len if seg_len > 1.0 else 1e-4
+    if t >= -1e-6 and -u_tol <= u <= 1.0 + u_tol:
         t_clamped = max(0.0, t)
         ix = ray_origin.x + t_clamped * rx
         iy = ray_origin.y + t_clamped * ry
@@ -183,11 +185,21 @@ def _prune_side_edges(
 
         dx = edge.p2.x - edge.p1.x
         dy = edge.p2.y - edge.p1.y
-        items = [(edge.p1, None)] + [(c[0], c) for c in cuts] + [(edge.p2, None)]
-        items.sort(key=lambda it: (it[0].x - edge.p1.x) * dx + (it[0].y - edge.p1.y) * dy)
+        len2 = dx * dx + dy * dy
+        items = [(edge.p1, None, 0.0)]
+        for c in cuts:
+            pr = (c[0].x - edge.p1.x) * dx + (c[0].y - edge.p1.y) * dy
+            if pr <= 0.0 or c[0].dist(edge.p1) < 1e-3:
+                items.append((edge.p1, c, 0.0))
+            elif pr >= len2 or c[0].dist(edge.p2) < 1e-3:
+                items.append((edge.p2, c, len2))
+            else:
+                items.append((c[0], c, pr))
+        items.append((edge.p2, None, len2))
+        items.sort(key=lambda it: it[2])
 
         dedup = []
-        for pt, cinfo in items:
+        for pt, cinfo, _ in items:
             if dedup and pt.dist(dedup[-1][0]) < 1e-6:
                 if cinfo is not None and dedup[-1][1] is None:
                     dedup[-1] = (pt, cinfo)
@@ -231,9 +243,22 @@ def _prune_side_edges(
             if eidx in discarded_uncut:
                 continue
             e = edges[eidx]
-            mid = Point((e.p1.x + e.p2.x) / 2.0, (e.p1.y + e.p2.y) / 2.0)
+            if _vkey(e.p1) == vk:
+                v_at, v_other = e.p1, e.p2
+            else:
+                v_at, v_other = e.p2, e.p1
+            edx = v_other.x - v_at.x
+            edy = v_other.y - v_at.y
+            elen = math.hypot(edx, edy)
+            if elen > 1e-9:
+                step = min(0.5 * elen, 1.0)
+                test_pt = Point(v_at.x + edx * (step / elen), v_at.y + edy * (step / elen))
+            else:
+                test_pt = v_at
+            own_dist = test_pt.dist(e.site_left)
             for hit_pt, px, py in hit_list:
-                if not _on_keep_side(mid, hit_pt, px, py):
+                opp_site = py if is_left_side else px
+                if test_pt.dist(opp_site) < own_dist - 1e-6:
                     discarded_uncut.add(eidx)
                     for ep in (e.p1, e.p2):
                         if _is_interior(ep, xmin, ymin, xmax, ymax):
@@ -430,7 +455,8 @@ def construct_hyperplane(
 
         cur_px, cur_py = px, py
         next_just_crossed: Set[int] = set()
-        new_px, new_py = px, py
+        cand_left: List[Point] = []
+        cand_right: List[Point] = []
 
         for _, hit_pt, side, edge, other_site, _ in simultaneous:
             edge_cuts.setdefault(id(edge), []).append((hit_pt, cur_px, cur_py))
@@ -448,9 +474,32 @@ def construct_hyperplane(
                 "next_pair": (other_site if side == 'LEFT' else cur_px, other_site if side == 'RIGHT' else cur_py)
             })
             if side == 'LEFT':
-                new_px = other_site
+                if other_site not in cand_left:
+                    cand_left.append(other_site)
             else:
-                new_py = other_site
+                if other_site not in cand_right:
+                    cand_right.append(other_site)
+
+        left_opts = cand_left if cand_left else [cur_px]
+        right_opts = cand_right if cand_right else [cur_py]
+        new_px, new_py = left_opts[-1], right_opts[-1]
+        if len(left_opts) > 1 or len(right_opts) > 1:
+            all_cands = left_opts + right_opts
+            best_pair = None
+            best_margin = float('inf')
+            for c_px in left_opts:
+                for c_py in right_opts:
+                    _, (crx, cry) = get_downward_bisector_ray(c_px, c_py, best_hit_pt, target_pt, xmin, ymin, xmax, ymax)
+                    ref_dot = (c_px.x - best_hit_pt.x) * crx + (c_px.y - best_hit_pt.y) * cry
+                    max_excess = max(
+                        ((s.x - best_hit_pt.x) * crx + (s.y - best_hit_pt.y) * cry) - ref_dot
+                        for s in all_cands
+                    )
+                    if max_excess < best_margin:
+                        best_margin = max_excess
+                        best_pair = (c_px, c_py)
+            if best_pair is not None:
+                new_px, new_py = best_pair
 
         px, py = new_px, new_py
         just_crossed = next_just_crossed
