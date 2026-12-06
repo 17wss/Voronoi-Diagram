@@ -70,7 +70,9 @@ def ray_segment_intersection(
 
     seg_len = math.hypot(sx, sy)
     u_tol = 1e-4 / seg_len if seg_len > 1.0 else 1e-4
-    if t >= -1e-6 and -u_tol <= u <= 1.0 + u_tol:
+    # ray_dir is unit length, so t is a spatial distance; allow 1e-4 px of backward
+    # drift (accumulated rounding of the traced vertex at highly cocircular vertices).
+    if t >= -1e-4 and -u_tol <= u <= 1.0 + u_tol:
         t_clamped = max(0.0, t)
         ix = ray_origin.x + t_clamped * rx
         iy = ray_origin.y + t_clamped * ry

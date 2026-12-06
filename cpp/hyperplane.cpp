@@ -59,7 +59,9 @@ inline bool ray_segment_intersection(
     double u = (dx * ry - dy * rx) / denom;
     double seg_len = std::hypot(sx, sy);
     double u_tol = (seg_len > 1.0) ? (1e-4 / seg_len) : 1e-4;
-    if (t >= -1e-6 && u >= -u_tol && u <= 1.0 + u_tol) {
+    // (rx, ry) is unit length, so t is a spatial distance; allow 1e-4 px of backward
+    // drift (accumulated rounding of the traced vertex at highly cocircular vertices).
+    if (t >= -1e-4 && u >= -u_tol && u <= 1.0 + u_tol) {
         t_out = (t > 0.0) ? t : 0.0;
         hit_pt = {origin.x + t_out * rx, origin.y + t_out * ry};
         return true;
